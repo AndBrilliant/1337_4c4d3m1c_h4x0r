@@ -1135,6 +1135,22 @@ def completeness_lint(bib_path: Path) -> dict[str, dict[str, Any]]:
         for f in COMPLETENESS_REQUIRED.get(etype, []):
             if not (e.get(f) or "").strip():
                 missing.append(f)
+        # Venues that assign NO page numbers to papers: ICLR and COLM
+        # (OpenReview proceedings) and TMLR (article-numbered).  Demanding
+        # pages there would be a false positive; the venue+year is the
+        # complete, findable citation.
+        venue = (" ".join(str(e.get(f) or "") for f in
+                          ("booktitle", "journal", "series")))
+        if (re.search(r"Learning Representations|Language Modeling"
+                      r"|\bICLR\b|\bCOLM\b|Machine Learning Research",
+                      venue, re.IGNORECASE)
+                and "pages" in missing):
+            missing.remove("pages")
+            advisory.append("venue assigns no page numbers "
+                            "(ICLR/COLM/TMLR) — venue+year is complete")
+        if (re.search(r"Machine Learning Research", venue, re.IGNORECASE)
+                and "volume" in missing):
+            missing.remove("volume")
         if etype == "misc":
             if not any((e.get(f) or "").strip()
                        for f in ("eprint", "howpublished", "note",
