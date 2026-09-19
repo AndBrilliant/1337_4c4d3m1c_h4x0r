@@ -28,6 +28,9 @@ Pipeline per citation:
 Usage:
   python3 check_citations.py <paper.tex>
       [--refs-dir <dir>]    # look for <dir>/<key>.pdf for each bibitem
+      [--bib refs.bib]      # original BibTeX for the v3.6 completeness lint
+                            # (journal/booktitle/volume/pages presence);
+                            # auto-detected from \bibliography{} beside the tex
       [--report report.md]  # write Markdown report (else stdout)
       [--cap-usd 5.00]      # hard cost cap
       [--workers 3]         # parallel model calls per citation
@@ -57,9 +60,32 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import api_client  # type: ignore
 from metadata_check import metadata_check, MetadataReport  # type: ignore
+from bib_to_bibitems import parse_bib as parse_bibtex  # type: ignore
 
 MODELS_TO_USE = ["opus", "gpt-5.4", "deepseek"]
 PDFTOTEXT_BIN = shutil.which("pdftotext") or "/opt/homebrew/bin/pdftotext"
+
+# Full-text gate (v3.4, BINDING).  A citation may reach a green PASS ONLY when
+# its claim was verified against the actual document text — i.e. a parsed PDF.
+# Crossref metadata, publisher landing pages, and abstract stubs confirm that
+# the citation *points to a real paper of the right identity*, but they do NOT
+# let any model check whether that paper *supports the manuscript's claim*.
+# Verifying claim-support without the text is not verification.  So: no parsed
+# full-text PDF → never PASS.  Such citations land in a distinct "NEEDS FULL
+# TEXT (PDF)" bucket, not in PASS and not in HARD FAIL.  A real paper's
+# pdftotext output runs to many KB; this floor rejects abstract/stub captures.
+FULL_TEXT_MIN_CHARS = 3000
+
+# Mechanical PDF lock (v3.5, BINDING — Drew's rule).  When True (the default),
+# a citation is HARD-FAILED *mechanically, before any LLM call*, unless a local
+# file named exactly <key>.pdf exists in a refs location AND yields
+# >= FULL_TEXT_MIN_CHARS of extractable text.  No file → fail.  Scanned/empty
+# file → fail.  This is not a soft "needs full text" flag (that was v3.4): it
+# is a pre-LLM gate, so the model layer is never even reached without the paper
+# in hand.  The deterministic Crossref identity check still runs (it is free
+# and catches fabricated DOIs), but it cannot upgrade a no-PDF citation to PASS.
+# Disable with --no-pdf-required to restore the v3.4 URL-fallback behavior.
+_PDF_REQUIRED = True
 
 # ── .tex parsing ──────────────────────────────────────────────────────
 
@@ -332,7 +358,19 @@ class Evidence:
         #     auto-resolved, the user must drop a local PDF at
         #     <refs_dir>/<key>.pdf so the local-PDF flow takes over.
         return self.classification in {"blocked", "http_error",
-                                        "network_error", "no_url"}
+                                        "network_error", "no_url",
+                                        "no_pdf", "pdf_no_text"}
+
+    @property
+    def has_full_text(self) -> bool:
+        """True only when we hold the actual document body (a parsed PDF of
+        real length).  This — not metadata identity — is what licenses a green
+        PASS.  Landing pages, Crossref records, abstract stubs, and unparsed
+        PDF pass-throughs all return False: the claim cannot be verified
+        against them, so the citation must route to NEEDS FULL TEXT, not PASS.
+        """
+        return (self.source == "pdf"
+                and len((self.pdf_text or "").strip()) >= FULL_TEXT_MIN_CHARS)
 
     @property
     def text_for_prompt(self) -> str:
@@ -375,22 +413,305 @@ class Evidence:
         return ""
 
 
+def _camel_to_snake(s: str) -> str:
+    """KaneMele2005 → kane_mele_2005.  XiaoChangNiu2010 → xiao_chang_niu_2010."""
+    out: list[str] = []
+    for i, ch in enumerate(s):
+        if ch.isupper() and i > 0 and (s[i-1].islower() or s[i-1].isdigit()):
+            out.append("_")
+        if ch.isdigit() and i > 0 and s[i-1].isalpha():
+            out.append("_")
+        out.append(ch.lower())
+    return "".join(out)
+
+
+def _local_stash_paths(key: str) -> list[Path]:
+    """Return candidate PDF paths to probe BEFORE web fetch.
+
+    Order: (1) ~/refs/<key>.pdf (user's personal cache, exact-key match);
+           (2) ~/claude/paper-tools/literature/**/<slot>/<slot>.pdf — the
+           curated library, where slot is the snake_case'd key.
+
+    The library is consulted ONLY for the PDF file itself — never for
+    one_pager.md or any other metadata, which can be stale.  The PDF
+    bytes are the evidence; everything else in the library is hearsay.
+    """
+    home = Path.home()
+    out: list[Path] = []
+    # 1) Personal stash
+    out.append(home / "refs" / f"{key}.pdf")
+    # 2) Curated literature library — direct slot-name guess
+    lib = home / "claude" / "paper-tools" / "literature"
+    if lib.is_dir():
+        slot = _camel_to_snake(key)
+        # Direct slot/slot.pdf hit (any topic folder)
+        out.extend(lib.glob(f"*/{slot}/{slot}.pdf"))
+        # Fuzzy glob: slot contains the snake-cased key as substring
+        # (catches kane_mele_2005 when key is just KaneMele)
+        out.extend(lib.glob(f"*/*{slot}*/*.pdf"))
+    # Dedup while preserving order
+    seen, dedup = set(), []
+    for p in out:
+        if p not in seen:
+            seen.add(p)
+            dedup.append(p)
+    return dedup
+
+
+# ── PDF acquisition ladder (v3.5) ─────────────────────────────────────
+# When no local PDF exists, try to FETCH one automatically, in a strict
+# order of trust, BEFORE giving up:
+#     1. OPEN / PREPRINT  — Unpaywall, Semantic Scholar, OpenAlex, arXiv,
+#                           institutional repositories.  Legal, free, preferred.
+#     2. JOURNAL          — the publisher's own PDF via the DOI (usually
+#                           paywalled / bot-blocked, but try).
+#     3. LAST RESORT      — Sci-Hub mirrors.  OFF by default; enable with
+#                           --allow-scihub.  "Dodgy shit", explicitly last.
+# Every candidate is downloaded to a temp file and VERIFIED to (a) be a real
+# PDF, (b) carry >= FULL_TEXT_MIN_CHARS of text, and (c) actually match the
+# cited title — so we never save the wrong paper (cf. the hallucinated-HAL-URL
+# incident).  Only a verified hit is written to <refs_dir>/<key>.pdf.  If the
+# whole ladder fails, acquire_pdf returns None and the citation HARD-FAILS:
+# the user must download it by hand.  No PDF, no audit — full stop.
+UNPAYWALL_EMAIL = "andrew@amb-aero.com"
+SCIHUB_MIRRORS = ["https://sci-hub.se", "https://sci-hub.st", "https://sci-hub.ru"]
+_ALLOW_SCIHUB = True   # ON by default (Drew, 2026-08-09); disable with --no-scihub
+
+
+def _bib_title(raw: str) -> str:
+    """Pull the quoted title out of a bibitem (``Title,'' convention)."""
+    m = re.search(r"``(.+?)''", raw, re.DOTALL)
+    if not m:
+        m = re.search(r'"(.+?)"', raw, re.DOTALL)
+    t = (m.group(1) if m else "").strip().rstrip(",.")
+    return re.sub(r"\s+", " ", re.sub(r"[\\{}]|\\emph|\\textbf", "", t))
+
+
+def _bib_first_author(raw: str) -> str:
+    """Surname of the first author in a bibitem (text before the ``title'')."""
+    head = re.split(r"``|\"", raw, 1)[0]
+    head = re.sub(r"[\\{}~]|\\emph|\\textbf|et al\.?", " ", head)
+    first = re.split(r",| and ", head.strip())[0]
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]+", first) if len(w) > 1]
+    return words[-1] if words else ""
+
+
+def _http_json(url: str, timeout: float = 15.0) -> dict:
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": f"check-citations/3.5 (mailto:{UNPAYWALL_EMAIL})",
+            "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read(800_000))
+    except Exception:
+        return {}
+
+
+def _download_pdf(url: str, dest: Path, timeout: float = 30.0) -> bool:
+    """Fetch url → dest iff the bytes are a real PDF.  Returns success."""
+    if not url:
+        return False
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/124.0 Safari/537.36"),
+            "Accept": "application/pdf,*/*"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            head = resp.read(5)
+            if head[:4] != b"%PDF":
+                return False
+            dest.write_bytes(head + resp.read(60_000_000))
+        return True
+    except Exception:
+        return False
+
+
+def _verify_pdf_is_paper(path: Path, item: BibItem) -> tuple[bool, str]:
+    """A downloaded PDF must be readable, long enough, AND match the cited
+    title — otherwise it is the wrong paper and must be discarded."""
+    text, err = extract_pdf_text(path, max_chars=20000)
+    body = (text or "").strip()
+    if err:
+        return False, f"pdftotext error: {err}"
+    if len(body) < FULL_TEXT_MIN_CHARS:
+        return False, f"only {len(body)} chars (< {FULL_TEXT_MIN_CHARS}); scan/stub"
+    low = body[:14000].lower()
+    title = _bib_title(item.raw)
+    if title:
+        toks = [w for w in re.findall(r"[a-z]+", title.lower()) if len(w) > 3]
+        if toks:
+            hit = sum(1 for w in toks if w in low)
+            if hit / len(toks) < 0.6:
+                return False, (f"title mismatch — only {hit}/{len(toks)} title "
+                               f"words found; wrong paper")
+    # First-author surname MUST appear — titles alone collide (e.g. a 2009
+    # Nature paper vs a 2021 arXiv paper sharing the phrase "early warning
+    # signals for critical transitions").  Author is the disambiguator.
+    surname = _bib_first_author(item.raw)
+    if surname and surname.lower() not in low:
+        return False, (f"author mismatch — first author '{surname}' not found "
+                       f"in the document; wrong paper")
+    return True, "verified"
+
+
+def acquire_pdf(item: BibItem, refs_dir: Path | None) -> Path | None:
+    """Run the ordered acquisition ladder.  Return the saved Path or None."""
+    dest_dir = refs_dir if refs_dir else (Path.home() / "refs")
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return None
+    doi = (item.doi or "").strip().rstrip(".,;)")
+    tmp = dest_dir / f".{item.key}.acquire.pdf"
+
+    def _ladder():
+        # ---- Stage 1: OPEN / PREPRINT ----
+        if doi:
+            up = _http_json(f"https://api.unpaywall.org/v2/{urllib.parse.quote(doi)}"
+                            f"?email={UNPAYWALL_EMAIL}")
+            best = up.get("best_oa_location") or {}
+            for loc in ([best] + (up.get("oa_locations") or [])):
+                if loc:
+                    yield "open/unpaywall", loc.get("url_for_pdf") or loc.get("url")
+            s2 = _http_json(f"https://api.semanticscholar.org/graph/v1/paper/"
+                            f"DOI:{urllib.parse.quote(doi)}?fields=openAccessPdf")
+            yield "open/semanticscholar", (s2.get("openAccessPdf") or {}).get("url")
+            oa = _http_json(f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi)}")
+            yield "open/openalex", (oa.get("open_access") or {}).get("oa_url")
+            ploc = oa.get("primary_location") or {}
+            yield "open/openalex", ploc.get("pdf_url")
+            for loc in (oa.get("locations") or []):
+                yield "open/openalex", loc.get("pdf_url")
+        if item.arxiv:
+            aid = item.arxiv.rstrip(".,;)")
+            yield "open/arxiv", f"https://arxiv.org/pdf/{aid}.pdf"
+        elif (t := _bib_title(item.raw)):
+            aid = _arxiv_search_by_title(t)
+            if aid:
+                yield "open/arxiv", f"https://arxiv.org/pdf/{aid}.pdf"
+        # ---- Stage 2: JOURNAL (publisher PDF via Crossref link / DOI) ----
+        if doi:
+            cr = _http_json(f"https://api.crossref.org/works/{urllib.parse.quote(doi)}")
+            for ln in ((cr.get("message") or {}).get("link") or []):
+                if "pdf" in (ln.get("content-type", "") + ln.get("URL", "")).lower():
+                    yield "journal/crossref-link", ln.get("URL")
+        # ---- Stage 3: LAST RESORT (opt-in) ----
+        if _ALLOW_SCIHUB and doi:
+            for mirror in SCIHUB_MIRRORS:
+                try:
+                    page = fetch_url(f"{mirror}/{doi}", timeout=15.0)
+                    html = page.get("text_excerpt", "") or page.get("raw_meta_text", "")
+                    m = re.search(r'(?:src|href)="(//[^"]+\.pdf[^"]*|https?://[^"]+\.pdf[^"]*)"', html)
+                    if m:
+                        u = m.group(1)
+                        yield "lastresort/scihub", ("https:" + u if u.startswith("//") else u)
+                except Exception:
+                    continue
+
+    for stage, url in _ladder():
+        if not url:
+            continue
+        print(f"      ↳ try [{stage}] {url[:90]}", file=sys.stderr)
+        if _download_pdf(url, tmp):
+            ok, why = _verify_pdf_is_paper(tmp, item)
+            if ok:
+                final = dest_dir / f"{item.key}.pdf"
+                tmp.replace(final)
+                print(f"      ✓ acquired {item.key}.pdf via {stage}", file=sys.stderr)
+                return final
+            print(f"      ✗ rejected ({why})", file=sys.stderr)
+        tmp.unlink(missing_ok=True)
+    return None
+
+
 def gather_evidence(item: BibItem, refs_dir: Path | None) -> Evidence:
-    # 1) Try local PDF
+    # 1) Try local PDF in --refs-dir, then fall back to known local stashes
+    #    (~/refs/ and ~/claude/paper-tools/literature/**/<slot>/<slot>.pdf).
+    #    When found in a fallback, copy to --refs-dir so subsequent runs
+    #    find it directly without re-traversing.  Library PDFs are trusted
+    #    as paper evidence; library *metadata* (one_pager.md etc.) is NOT
+    #    consulted by this skill.
+    candidates: list[Path] = []
     if refs_dir:
-        candidate = refs_dir / f"{item.key}.pdf"
+        candidates.append(refs_dir / f"{item.key}.pdf")
+    candidates.extend(_local_stash_paths(item.key))
+    for candidate in candidates:
         if candidate.is_file():
             text, err = extract_pdf_text(candidate)
+            # Copy fallback hits into refs_dir for next-run stickiness
+            if refs_dir and candidate.parent != refs_dir:
+                try:
+                    target = refs_dir / f"{item.key}.pdf"
+                    if not target.is_file():
+                        import shutil
+                        shutil.copy2(candidate, target)
+                except Exception:
+                    pass  # best-effort; don't fail verification on copy errors
             ev = Evidence(source="pdf", pdf_path=candidate,
                           pdf_text=text, pdf_error=err)
             ev.classification = "pdf"
-            ev.reason = f"using local PDF: {candidate.name}"
+            origin = "refs_dir" if (refs_dir and candidate.parent == refs_dir) else f"stash {candidate}"
+            ev.reason = f"using local PDF: {candidate.name} ({origin})"
             if err:
                 # PDF extraction failed → hard fail
                 ev.classification = "http_error"
                 ev.reason = f"pdftotext failed on {candidate.name}: {err}"
+            elif len((text or "").strip()) < FULL_TEXT_MIN_CHARS:
+                # Mechanical lock: the file exists but has no usable text layer
+                # (scanned image, or near-empty).  No text → no claim check →
+                # hard fail BEFORE any LLM.  Recover by OCR'ing the PDF.
+                ev.classification = "pdf_no_text"
+                ev.reason = (f"local PDF {candidate.name} yields only "
+                             f"{len((text or '').strip())} chars of extractable "
+                             f"text (< {FULL_TEXT_MIN_CHARS}); likely a scan — "
+                             f"OCR it (e.g. ocrmypdf / tesseract) and rerun.")
             return ev
-    # 2) Fall back to URL fetch
+
+    # 1a) ACQUISITION LADDER.  No local PDF — try to fetch one automatically,
+    #     open/preprint → journal → last-resort, verifying the title matches
+    #     before saving.  A verified hit is re-probed as a normal local PDF.
+    if _PDF_REQUIRED:
+        print(f"      no local PDF for {item.key} — running acquisition ladder…",
+              file=sys.stderr)
+        got = acquire_pdf(item, refs_dir)
+        if got and got.is_file():
+            text, err = extract_pdf_text(got)
+            ev = Evidence(source="pdf", pdf_path=got, pdf_text=text, pdf_error=err)
+            if err:
+                ev.classification = "http_error"
+                ev.reason = f"pdftotext failed on {got.name}: {err}"
+            elif len((text or "").strip()) < FULL_TEXT_MIN_CHARS:
+                ev.classification = "pdf_no_text"
+                ev.reason = f"acquired {got.name} but no usable text layer"
+            else:
+                ev.classification = "pdf"
+                ev.reason = f"acquired via ladder: {got.name}"
+            return ev
+
+    # 1b) MECHANICAL PDF LOCK (v3.5).  Acquisition failed (paywall / bot / not
+    #     online).  The citation hard-fails here, before any URL fetch or LLM
+    #     call — a landing page is not the paper.  We still pull the
+    #     Crossref-by-DOI record (free, never bot-blocked) so the deterministic
+    #     identity check can flag a fabricated DOI, but identity alone cannot
+    #     make this PASS: the verdict is HARD FAIL until a PDF is provided
+    #     BY HAND.  No PDF, no audit.
+    if _PDF_REQUIRED:
+        fetched_meta = _fetch_crossref_by_doi(item.doi) if item.doi else {}
+        has_meta = bool(fetched_meta.get("title"))
+        expected = (refs_dir / f"{item.key}.pdf") if refs_dir \
+            else (Path.home() / "refs" / f"{item.key}.pdf")
+        ev = Evidence(source="url" if has_meta else "none",
+                      fetched=fetched_meta if has_meta else None,
+                      classification="no_pdf",
+                      reason=(f"PAYWALL/BOT — acquisition ladder (open→journal"
+                              f"{'→last-resort' if _ALLOW_SCIHUB else ''}) found "
+                              f"no free PDF and the publisher is paywalled or "
+                              f"bot-blocked.  You MUST download it by hand to "
+                              f"{expected} and rerun.  No PDF, no audit."))
+        return ev
+
+    # 2) Fall back to URL fetch  (only when --no-pdf-required disables the lock)
     url = item.canonical_url()
     if not url:
         ev = Evidence(source="none")
@@ -650,6 +971,15 @@ Be terse but specific in the notes.  Quote any mismatch verbatim."""
 
 def build_prompt(item: BibItem, ev: Evidence,
                  contexts: list[str], meta_report: MetadataReport) -> str:
+    # GUARD #3 (no-PDF-no-audit, defense-in-depth).  build_prompt is only ever
+    # reached for the LLM claim-support check.  If we somehow got here without
+    # full text, refuse — a prompt built on metadata would invite exactly the
+    # landing-page "verification" this skill forbids.
+    if _PDF_REQUIRED and not ev.has_full_text:
+        raise RuntimeError(
+            f"GUARD#3: refusing to build an LLM prompt for {item.key} without "
+            f"full-text PDF evidence (source={ev.source}, "
+            f"class={ev.classification}).  No PDF, no audit.")
     ctx_block = "\n".join(f"  [{i+1}] {c}" for i, c in enumerate(contexts)) \
                 or "  (none — possibly orphaned in body)"
     meta = json.dumps(ev.meta_for_prompt)[:1500]
@@ -764,6 +1094,77 @@ def hard_fail_verdict(ev: Evidence) -> dict[str, Any]:
     }
 
 
+# ── v3.6 bibliographic-completeness lint ──────────────────────────────
+# WHY: the identity layer (DOI/arXiv/title/author) and the LLM claim layer
+# can BOTH pass for a bib entry like "Madaan et al., Self-Refine, 2023."
+# with no venue, no volume, no pages — the citation is *true* but the
+# printed reference is not *findable*.  That is exactly the class of defect
+# a journal referee desk-rejects over (JACIII, 2026-09: "Many references are
+# not fully accessible because their journal (or proceedings) titles, volume
+# numbers, and page numbers are missing").  Neither existing layer inspects
+# the .bib fields themselves; this lint does.  Deterministic and free.
+# Rules are per entry type, keyed to what a reader needs to LOCATE the paper.
+COMPLETENESS_REQUIRED = {
+    "article":       ["journal", "volume", "pages"],
+    "inproceedings": ["booktitle", "pages"],
+    "conference":    ["booktitle", "pages"],
+    "incollection":  ["booktitle", "publisher", "pages"],
+    "proceedings":   ["title"],
+    "book":          ["publisher"],
+    "phdthesis":     ["school"],
+    "techreport":    ["institution"],
+}
+
+
+def completeness_lint(bib_path: Path) -> dict[str, dict[str, Any]]:
+    """Per-bibkey: {"type", "missing": [...], "advisory": [...]}.
+
+    "missing"     = fields REQUIRED for the entry type → blocks PASS.
+    "advisory"    = worth fixing, does not block (missing DOI without an
+                    arXiv eprint; arXiv-only @misc that may have a
+                    published version).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for e in parse_bibtex(bib_path.read_text(encoding="utf-8",
+                                             errors="replace")):
+        etype = (e.get("type") or "").lower()
+        key = e.get("key", "?")
+        missing: list[str] = []
+        advisory: list[str] = []
+        has_eprint = bool((e.get("eprint") or "").strip())
+        for f in COMPLETENESS_REQUIRED.get(etype, []):
+            if not (e.get(f) or "").strip():
+                missing.append(f)
+        if etype == "misc":
+            if not any((e.get(f) or "").strip()
+                       for f in ("eprint", "howpublished", "note",
+                                 "journal", "booktitle")):
+                missing.append("eprint/howpublished/note")
+            elif has_eprint:
+                advisory.append("cited as arXiv-only preprint — check for a "
+                                "published version (venue/volume/pages)")
+        if etype != "misc" and has_eprint:
+            advisory.append("arXiv eprint cited for a published-type entry — "
+                            "confirm venue/volume/pages of the published "
+                            "version are used")
+        if not (e.get("doi") or "").strip() and not has_eprint:
+            advisory.append("no DOI (recommended)")
+        out[key] = {"type": etype, "missing": missing, "advisory": advisory}
+    return out
+
+
+def autodetect_bib(tex_path: Path, raw: str) -> Path | None:
+    """If the .tex uses \\bibliography{name}, look for name.bib beside it."""
+    m = re.search(r"\\bibliography\{([^}]*)\}", raw)
+    if not m:
+        return None
+    for name in m.group(1).split(","):
+        cand = tex_path.parent / f"{name.strip()}.bib"
+        if cand.is_file():
+            return cand
+    return None
+
+
 # ── Aggregation + report ──────────────────────────────────────────────
 
 @dataclass
@@ -777,6 +1178,7 @@ class CitationResult:
     by_model: dict[str, dict[str, Any]] = field(default_factory=dict)
     hard_fail: bool = False
     meta_report: MetadataReport | None = None  # v3: deterministic metadata result
+    incomplete_fields: list[str] = field(default_factory=list)  # v3.6 lint
 
     @property
     def metadata_fail(self) -> bool:
@@ -795,15 +1197,34 @@ class CitationResult:
         return bool(self.meta_report) and self.meta_report.verdict == "JOURNAL_FIELD_MISMATCH"
 
     @property
+    def needs_full_text(self) -> bool:
+        """The citation resolved to a real paper (no hard fail, no metadata
+        disagreement) but we never obtained its full text — so claim-support
+        was never actually verifiable.  Not a PASS, not a HARD FAIL: the user
+        must drop a PDF at <refs_dir>/<key>.pdf to close it out.  (v3.4)
+        """
+        if (self.hard_fail or self.metadata_fail or
+                self.wrong_arxiv_same_paper or self.author_mismatch_same_paper or
+                self.journal_field_mismatch):
+            return False
+        return not self.evidence.has_full_text
+
+    @property
     def unanimous_pass(self) -> bool:
         # Strict policy (citation verification is high-stakes — wrong PASSes
         # land in published papers): a citation is unanimous PASS ONLY when
         # every model in MODELS_TO_USE returned an explicit PASS.  Anything
         # else — CALL_ERROR, MODEL_UNAVAILABLE (spend cap / auth), PARSE_ERROR,
         # FLAG, FAIL — counts as non-PASS.  No feedback / not sure → FAIL.
+        #
+        # v3.4 full-text gate: PASS additionally REQUIRES actual document text
+        # (a parsed PDF).  Claim-support verified against metadata or a landing
+        # page is not verification — see FULL_TEXT_MIN_CHARS.  No full text →
+        # never PASS (routes to needs_full_text instead).
         if (self.hard_fail or self.metadata_fail or
                 self.wrong_arxiv_same_paper or self.author_mismatch_same_paper or
-                self.journal_field_mismatch):
+                self.journal_field_mismatch or not self.evidence.has_full_text
+                or self.incomplete_fields):
             return False
         verdicts = [v.get("verdict") for v in self.by_model.values()]
         return (len(verdicts) == len(MODELS_TO_USE)
@@ -821,13 +1242,19 @@ class CitationResult:
             return "⚠ AUTHOR MISMATCH — same paper, bib author correction needed"
         if self.journal_field_mismatch:
             return "⚠ JOURNAL FIELD MISMATCH — right paper, wrong volume/page/year/venue"
+        if self.needs_full_text:
+            return "⚠ NEEDS FULL TEXT (PDF) — identity OK, claim unverifiable without the paper"
+        if self.incomplete_fields:
+            return ("⚠ INCOMPLETE BIB FIELDS — right paper, but the entry is "
+                    "not findable without: " + ", ".join(self.incomplete_fields))
         if self.unanimous_pass:
             return "✓ unanimous PASS"
         return "⚠ dissent / FLAG"
 
 
 def md_report(results: list[CitationResult], orphan_bib: list[str],
-              orphan_cite: list[str], cost: dict, refs_dir: Path | None) -> str:
+              orphan_cite: list[str], cost: dict, refs_dir: Path | None,
+              lint: dict[str, dict[str, Any]] | None = None) -> str:
     lines: list[str] = []
     lines.append("# Citation verification report")
     lines.append("")
@@ -840,20 +1267,33 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
     else:
         lines.append(f"- models: {', '.join(MODELS_TO_USE)}")
     lines.append(f"- bibitems checked: {len(results)}")
+    # Counters are mutually exclusive, in the same precedence order as
+    # status_label: hard_fail wins over any Crossref-derived meta verdict
+    # (a no_pdf citation may still carry an AUTHOR_MISMATCH note from the
+    # truncated Crossref record, but it is reported as HARD FAIL, not counted
+    # twice).  metadata_fail already implies not hard_fail (it short-circuits
+    # earlier in the loop), but the guard is kept for clarity.
     n_pass = sum(1 for r in results if r.unanimous_pass)
     n_hard = sum(1 for r in results if r.hard_fail)
-    n_metafail = sum(1 for r in results if r.metadata_fail)
-    n_autofix = sum(1 for r in results if r.wrong_arxiv_same_paper)
-    n_authmis = sum(1 for r in results if r.author_mismatch_same_paper)
-    n_jfmis = sum(1 for r in results if r.journal_field_mismatch)
-    n_soft = len(results) - n_pass - n_hard - n_metafail - n_autofix - n_authmis - n_jfmis
-    lines.append(f"- unanimous PASS: {n_pass}")
+    n_metafail = sum(1 for r in results if r.metadata_fail and not r.hard_fail)
+    n_autofix = sum(1 for r in results if r.wrong_arxiv_same_paper and not r.hard_fail)
+    n_authmis = sum(1 for r in results if r.author_mismatch_same_paper and not r.hard_fail)
+    n_jfmis = sum(1 for r in results if r.journal_field_mismatch and not r.hard_fail)
+    n_needpdf = sum(1 for r in results if r.needs_full_text)
+    n_soft = (len(results) - n_pass - n_hard - n_metafail - n_autofix
+              - n_authmis - n_jfmis - n_needpdf)
+    lines.append(f"- unanimous PASS (full text verified): {n_pass}")
+    lines.append(f"- NEEDS FULL TEXT — identity OK, claim unverifiable w/o PDF: {n_needpdf}")
     lines.append(f"- metadata FAIL (deterministic — different paper): {n_metafail}")
     lines.append(f"- wrong arXiv ID but same paper (autofix): {n_autofix}")
     lines.append(f"- author mismatch (same paper, bib needs author fix): {n_authmis}")
     lines.append(f"- journal-field mismatch (volume/page/year/venue wrong): {n_jfmis}")
     lines.append(f"- LLM dissent / FLAG (claim or archival): {n_soft}")
     lines.append(f"- HARD FAIL (no evidence — bot-block or 404): {n_hard}")
+    if lint:
+        n_inc = sum(1 for v in lint.values() if v["missing"])
+        lines.append(f"- INCOMPLETE bib fields (v3.6 lint, .bib check): "
+                     f"{n_inc} of {len(lint)} entries")
     lines.append(f"- API spend: ${cost.get('total_cost_usd', 0):.4f} "
                  f"(cap ${cost.get('cap_usd', 0):.2f})")
     if refs_dir:
@@ -870,6 +1310,24 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
             lines.append(f"- `{k}`")
         lines.append("")
 
+    needpdf = [r for r in results if r.needs_full_text]
+    if needpdf:
+        lines.append("## NEEDS FULL TEXT (PDF) — identity confirmed, claim NOT verified")
+        lines.append("")
+        lines.append("These citations resolve to the right paper (DOI / title / "
+                     "author check did not disagree), but no full-text PDF was "
+                     "available, so **no model could verify the paper actually "
+                     "supports the manuscript's claim**.  Per the v3.4 full-text "
+                     "gate, that is not a PASS.  Drop a PDF at "
+                     "`<refs_dir>/<key>.pdf` (or `~/refs/<key>.pdf`) and rerun.")
+        lines.append("")
+        for r in needpdf:
+            lines.append(f"- **`{r.key}`** — evidence was "
+                         f"{r.evidence.source} ({r.evidence.classification}); "
+                         f"no full text to verify claim support.")
+            lines.append(f"  - URL: {r.canonical_url or '(none)'}")
+        lines.append("")
+
     hard = [r for r in results if r.hard_fail]
     if hard:
         lines.append("## HARD FAILs — need local PDFs")
@@ -884,7 +1342,7 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
         lines.append("")
 
     # v3: special section for wrong-arxiv-id-same-paper autofixes
-    autofix = [r for r in results if r.wrong_arxiv_same_paper]
+    autofix = [r for r in results if r.wrong_arxiv_same_paper and not r.hard_fail]
     if autofix:
         lines.append("## Wrong arXiv ID, same paper — proposed autofixes")
         lines.append("")
@@ -902,7 +1360,7 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
         lines.append("")
 
     # v3.1: author-name mismatch on the same paper — bib needs author fix
-    auth_mis = [r for r in results if r.author_mismatch_same_paper]
+    auth_mis = [r for r in results if r.author_mismatch_same_paper and not r.hard_fail]
     if auth_mis:
         lines.append("## Author mismatch — same paper, bib author correction needed")
         lines.append("")
@@ -919,7 +1377,7 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
         lines.append("")
 
     # v3: deterministic metadata FAIL — the citation itself is wrong
-    meta_fails = [r for r in results if r.metadata_fail]
+    meta_fails = [r for r in results if r.metadata_fail and not r.hard_fail]
     if meta_fails:
         lines.append("## Metadata FAILs (deterministic) — different paper than cited")
         lines.append("")
@@ -956,6 +1414,30 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
             url = r.canonical_url or "(none)"
             alts = "arXiv search · INSPIRE-HEP · NASA ADS · Sci-Hub · KEK preprints"
             lines.append(f"| `{r.key}` | {url} | {alts} |")
+        lines.append("")
+
+    if lint:
+        lines.append("## Bibliographic completeness (v3.6 lint — checks the .bib itself)")
+        lines.append("")
+        lines.append("A citation can be *true* (identity + claim PASS) while the "
+                     "printed reference is still not *findable* because the entry "
+                     "lacks journal/proceedings title, volume, or pages — the "
+                     "classic desk-reject complaint. Required per type: "
+                     "`@article` → journal+volume+pages; "
+                     "`@inproceedings`/`@conference` → booktitle+pages; "
+                     "`@incollection` → booktitle+publisher+pages; "
+                     "`@book` → publisher; `@misc` → eprint/howpublished/note. "
+                     "Entries with missing fields can never count as unanimous PASS.")
+        lines.append("")
+        for k, v in sorted(lint.items()):
+            if v["missing"]:
+                lines.append(f"- **`{k}`** [{v['type']}] — MISSING: "
+                             + ", ".join(v["missing"]))
+                if v["advisory"]:
+                    lines.append("  - also: " + "; ".join(v["advisory"]))
+            elif v["advisory"]:
+                lines.append(f"- `{k}` [{v['type']}] — ok; note: "
+                             + "; ".join(v["advisory"]))
         lines.append("")
 
     lines.append("## Per-citation verdicts")
@@ -1000,12 +1482,25 @@ def run(tex_path: Path, *, report_path: Path | None,
         cap_usd: float, workers: int,
         only: set[str] | None,
         refs_dir: Path | None,
-        no_llm: bool = False) -> int:
+        no_llm: bool = False,
+        bib_path: Path | None = None) -> int:
     raw = tex_path.read_text(encoding="utf-8")
     text = strip_tex_comments(raw)
     body, bib = split_body_and_bib(text)
     bibitems = parse_bibitems(bib)
     cite_ctx = find_cite_contexts(body)
+
+    lint: dict[str, dict[str, Any]] | None = None
+    if bib_path is None:
+        bib_path = autodetect_bib(tex_path, text)
+    if bib_path and bib_path.is_file():
+        lint = completeness_lint(bib_path)
+        n_inc = sum(1 for v in lint.values() if v["missing"])
+        print(f"[lint ] {bib_path.name}: {n_inc}/{len(lint)} entries missing "
+              f"required fields", file=sys.stderr)
+    else:
+        print("[lint ] no .bib found (pass --bib refs.bib) — completeness "
+              "lint skipped", file=sys.stderr)
 
     bib_keys = {b.key for b in bibitems}
     cite_keys = set(cite_ctx.keys())
@@ -1106,22 +1601,10 @@ def run(tex_path: Path, *, report_path: Path | None,
               f"{'; '.join(meta_report.rationale)[:200]}",
               file=sys.stderr)
 
-        if ev.is_hard_fail:
-            print(f"  ▸ HARD FAIL — skipping LLM call (no evidence)",
-                  file=sys.stderr)
-            by_model = {m: hard_fail_verdict(ev) for m in MODELS_TO_USE}
-            r = CitationResult(
-                key=item.key, bibitem_raw=item.raw, canonical_url=url,
-                evidence=ev, orphan_in_body=(item.key in orphan_bib),
-                contexts=ctxs, by_model=by_model, hard_fail=True,
-                meta_report=meta_report,
-            )
-            results.append(r)
-            continue
-
-        # If deterministic metadata FAIL, skip LLM — the citation points to
-        # the wrong paper.  No amount of LLM reasoning will rescue it; the
-        # bibitem needs to be fixed.
+        # Deterministic metadata FAIL takes precedence over a no-PDF hard fail:
+        # a fabricated DOI should be labeled as fabricated even when its PDF is
+        # absent (the Crossref identity check runs without the paper).  Skip LLM
+        # either way — the bibitem points to the wrong paper.
         if meta_report.verdict == "FAIL":
             print(f"  ▸ METADATA FAIL — skipping LLM call "
                   f"(deterministic mismatch, see rationale)",
@@ -1133,6 +1616,23 @@ def run(tex_path: Path, *, report_path: Path | None,
                 key=item.key, bibitem_raw=item.raw, canonical_url=url,
                 evidence=ev, orphan_in_body=(item.key in orphan_bib),
                 contexts=ctxs, by_model=by_model, hard_fail=False,
+                meta_report=meta_report,
+            )
+            results.append(r)
+            continue
+
+        # MECHANICAL LOCK / no-evidence hard fail.  Reached only when the
+        # citation's identity did not deterministically FAIL.  Includes the
+        # v3.5 no_pdf / pdf_no_text classifications: no readable local PDF →
+        # HARD FAIL here, before any LLM call.
+        if ev.is_hard_fail:
+            print(f"  ▸ HARD FAIL — skipping LLM call "
+                  f"({ev.classification})", file=sys.stderr)
+            by_model = {m: hard_fail_verdict(ev) for m in MODELS_TO_USE}
+            r = CitationResult(
+                key=item.key, bibitem_raw=item.raw, canonical_url=url,
+                evidence=ev, orphan_in_body=(item.key in orphan_bib),
+                contexts=ctxs, by_model=by_model, hard_fail=True,
                 meta_report=meta_report,
             )
             results.append(r)
@@ -1154,6 +1654,22 @@ def run(tex_path: Path, *, report_path: Path | None,
                 meta_report=meta_report,
             )
             results.append(r)
+            continue
+
+        # GUARD #2 (no-PDF-no-audit).  Last gate before any model call: the
+        # evidence MUST be a parsed full-text PDF.  Guard #1 is the mechanical
+        # lock in gather_evidence; Guard #3 is inside build_prompt; this is the
+        # belt between them.  Anything here without full text is hard-failed,
+        # never sent to an LLM.
+        if _PDF_REQUIRED and not ev.has_full_text:
+            print(f"  ▸ GUARD#2 HARD FAIL — no full-text PDF, skipping LLM",
+                  file=sys.stderr)
+            by_model = {m: hard_fail_verdict(ev) for m in MODELS_TO_USE}
+            results.append(CitationResult(
+                key=item.key, bibitem_raw=item.raw, canonical_url=url,
+                evidence=ev, orphan_in_body=(item.key in orphan_bib),
+                contexts=ctxs, by_model=by_model, hard_fail=True,
+                meta_report=meta_report))
             continue
 
         prompt = build_prompt(item, ev, ctxs, meta_report)
@@ -1190,7 +1706,12 @@ def run(tex_path: Path, *, report_path: Path | None,
     print(f"[cost] total ${cost['total_cost_usd']:.4f} of "
           f"${cost['cap_usd']:.2f}", file=sys.stderr)
 
-    report = md_report(results, orphan_bib, orphan_cite, cost, refs_dir)
+    if lint:
+        for r in results:
+            r.incomplete_fields = list(
+                lint.get(r.key, {}).get("missing", []))
+
+    report = md_report(results, orphan_bib, orphan_cite, cost, refs_dir, lint)
     if report_path:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(report, encoding="utf-8")
@@ -1226,8 +1747,32 @@ def main() -> int:
                          "Free, no API keys needed, no SDK imports.  Catches "
                          "every bib bug the LLM layer wouldn't have caught "
                          "anyway (the LLM only judges fuzzy supports_claim).")
+    ap.add_argument("--no-pdf-required", action="store_true",
+                    help="Disable the v3.5 mechanical PDF lock.  By default a "
+                         "citation HARD-FAILS before any LLM call unless a "
+                         "readable local <key>.pdf exists.  This flag restores "
+                         "the older behavior where a publisher landing page / "
+                         "Crossref record can carry a citation to the LLM layer "
+                         "(NOT recommended — that is verification-in-name-only).")
+    ap.add_argument("--allow-scihub", action="store_true", default=True,
+                    help="Enable the last-resort (Sci-Hub) stage of the PDF "
+                         "acquisition ladder.  ON by default since 2026-08-09; "
+                         "open/preprint and publisher sources are still tried "
+                         "first and this stage only runs if they all fail.")
+    ap.add_argument("--no-scihub", dest="allow_scihub", action="store_false",
+                    help="Disable the last-resort (Sci-Hub) stage; restrict the "
+                         "ladder to open/preprint and publisher sources.")
+    ap.add_argument("--bib", type=Path, default=None,
+                    help="Original BibTeX .bib file for the v3.6 "
+                         "completeness lint (journal/booktitle/volume/pages "
+                         "presence). Auto-detected from \\bibliography{...} "
+                         "beside the .tex when omitted; required when the "
+                         "checker runs on a bibitem-converted copy.")
     args = ap.parse_args()
     only = {k.strip() for k in args.only.split(",") if k.strip()} or None
+    global _PDF_REQUIRED, _ALLOW_SCIHUB
+    _PDF_REQUIRED = not args.no_pdf_required
+    _ALLOW_SCIHUB = args.allow_scihub
     if not args.tex.is_file():
         sys.exit(f"[check-citations] no such file: {args.tex}")
     if args.refs_dir and not args.refs_dir.is_dir():
@@ -1235,7 +1780,8 @@ def main() -> int:
                  f"{args.refs_dir}")
     return run(args.tex, report_path=args.report,
                cap_usd=args.cap_usd, workers=args.workers, only=only,
-               refs_dir=args.refs_dir, no_llm=args.no_llm)
+               refs_dir=args.refs_dir, no_llm=args.no_llm,
+               bib_path=args.bib)
 
 
 if __name__ == "__main__":

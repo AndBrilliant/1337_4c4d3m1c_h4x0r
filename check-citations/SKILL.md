@@ -4,9 +4,39 @@ description: Verify every citation in a LaTeX paper. Deterministic DOI/arXiv/tit
 whenToUse: When asked to check citations, verify a bibliography, confirm every reference resolves, or validate claim support in a .tex manuscript
 ---
 
-# check-citations (v3.5)
+# check-citations (v3.6)
 
 Verifies every citation in a LaTeX manuscript. The metadata-matching layer is **deterministic code** (`metadata_check.py`); LLMs are reserved for fuzzy judgments (claim support, archival quality).
+
+## v3.6 — the bibliographic-completeness lint (BINDING)
+
+**True is not findable.** Identity (DOI/arXiv/title/author) and claim-support can
+BOTH pass for an entry like `Madaan et al., Self-Refine, 2023.` printed with no
+venue, no volume, no pages. That is exactly the class of defect journal referees
+desk-reject over (JACIII desk reject, 2026-09: "Many references are not fully
+accessible because their journal (or proceedings) titles, volume numbers, and
+page numbers are missing") — and no earlier layer of this skill could see it,
+because v2–v3.5 only ever asked *does this cite point to the right real paper,
+and does it support the claim?* — never *does the entry itself carry the fields a
+reader needs to locate the paper?*
+
+Now enforced by a deterministic, free lint over the **original `.bib`**
+(`--bib refs.bib`; auto-detected from `\bibliography{...}` beside the `.tex`, so
+pass `--bib` explicitly when checking a `bib_to_bibitems.py`-converted copy):
+
+| entry type | fields REQUIRED (missing → entry can never be unanimous PASS) |
+|---|---|
+| `@article` | journal + volume + pages |
+| `@inproceedings` / `@conference` | booktitle + pages |
+| `@incollection` | booktitle + publisher + pages |
+| `@book` | publisher |
+| `@misc` | eprint OR howpublished OR note (preprint rule) |
+
+Advisories (reported, do not block): missing DOI when there is no arXiv eprint;
+`@misc` cited as arXiv-only (check for a published version with venue/volume/
+pages — the local lint cannot know publication status, the human must). The
+report gains a "Bibliographic completeness" section listing every entry with
+its missing fields.
 
 ## v3.5 — the mechanical PDF lock (BINDING)
 
@@ -150,6 +180,7 @@ $VENV $SCRIPT paper.tex --cap-usd 15.00
 | flag         | default | meaning                                                       |
 |--------------|---------|---------------------------------------------------------------|
 | `<tex>`      | required| Path to the manuscript .tex                                    |
+| `--bib`      | auto    | Original `.bib` for the v3.6 completeness lint (auto-detected from `\bibliography{}` beside the tex; pass explicitly for converted copies) |
 | `--refs-dir` | none    | Directory of `<key>.pdf` files. Used in place of URL fetch.   |
 | `--report`   | stdout  | Write Markdown report to this path                            |
 | `--cap-usd`  | 5.00    | Hard cost ceiling; harness aborts before exceeding            |
