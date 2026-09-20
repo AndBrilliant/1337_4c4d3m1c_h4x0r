@@ -671,6 +671,39 @@ def _github_pdf_candidates(item: BibItem) -> list[str]:
     return urls
 
 
+def _scihub_pdf_url(mirror: str, doi: str) -> str | None:
+    """Fetch a sci-hub mirror's RAW HTML and extract the embedded PDF URL.
+
+    Sci-hub serves the paper via an <object data="...pdf"> / <iframe src> /
+    <embed src> tag, often with a RELATIVE path; the visible-text extractor
+    strips those tags entirely, which is why the old regex on text_excerpt
+    never found anything.  Read the raw HTML and resolve the URL against the
+    mirror's base."""
+    base = urllib.parse.urlsplit(mirror)
+    try:
+        req = urllib.request.Request(
+            f"{mirror}/{doi}",
+            headers={"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                    "AppleWebKit/537.36 Chrome/124 Safari/537.36"),
+                     "Accept": "text/html,application/xhtml+xml,*/*"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            html = resp.read(400_000).decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    m = re.search(r'(?:src|href|data)\s*=\s*["\']([^"\']+?\.pdf[^"\']*)["\']',
+                  html, re.IGNORECASE)
+    if not m:
+        return None
+    u = m.group(1).strip()
+    if u.startswith("//"):
+        return "https:" + u
+    if u.startswith("http://") or u.startswith("https://"):
+        return u
+    if u.startswith("/"):
+        return f"{base.scheme}://{base.netloc}{u}"
+    return f"{mirror}/{u}"
+
+
 def _download_pdf(url: str, dest: Path, timeout: float = 30.0) -> bool:
     """Fetch url → dest iff the bytes are a real PDF.  Returns success."""
     if not url:
@@ -766,15 +799,9 @@ def acquire_pdf(item: BibItem, refs_dir: Path | None) -> Path | None:
         # ---- Stage 3: LAST RESORT (opt-in) ----
         if _ALLOW_SCIHUB and doi:
             for mirror in SCIHUB_MIRRORS:
-                try:
-                    page = fetch_url(f"{mirror}/{doi}", timeout=15.0)
-                    html = page.get("text_excerpt", "") or page.get("raw_meta_text", "")
-                    m = re.search(r'(?:src|href)="(//[^"]+\.pdf[^"]*|https?://[^"]+\.pdf[^"]*)"', html)
-                    if m:
-                        u = m.group(1)
-                        yield "lastresort/scihub", ("https:" + u if u.startswith("//") else u)
-                except Exception:
-                    continue
+                url = _scihub_pdf_url(mirror, doi)
+                if url:
+                    yield "lastresort/scihub", url
 
     for stage, url in _ladder():
         if not url:
