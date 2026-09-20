@@ -4,9 +4,47 @@ description: Verify every citation in a LaTeX paper. Deterministic DOI/arXiv/tit
 whenToUse: When asked to check citations, verify a bibliography, confirm every reference resolves, or validate claim support in a .tex manuscript
 ---
 
-# check-citations (v3.6)
+# check-citations (v4.0)
 
 Verifies every citation in a LaTeX manuscript. The metadata-matching layer is **deterministic code** (`metadata_check.py`); LLMs are reserved for fuzzy judgments (claim support, archival quality).
+
+## v4.0 — the publication gate (BINDING)
+
+v4.0 turns the checker from a *report* into a *gate*: the run ends in an explicit
+`PUBLICATION READINESS: PASS`/`FAIL` verdict with strict exit codes, and nothing
+becomes PASS silently.
+
+- **Final gate + exit codes** — reaching the end of the program is not success.
+  `0` = PASS (no blockers), `1` = FAIL (every unresolved blocker is listed), `3`
+  = ABORTED (an input file changed mid-run). The report's last block enumerates
+  the blockers; there is no "close enough".
+- **Occurrence-level claim audit** — each `\cite{key}` occurrence is checked
+  individually (the checker extracts every occurrence, not just "is the key
+  cited somewhere"). A citation is judged on its **worst** occurrence, and a
+  verbatim-quote citation whose quoted wording is not in the paper text is a
+  FAIL even if the surrounding claim is fine. This catches "the quote is a
+  paraphrase with quote marks" and "one of three claims about a paper is
+  wrong".
+- **Model-unavailable ≠ dissent (A12)** — a model that errors out (API outage,
+  PARSE_ERROR) does not vote against the citation; it leaves the panel
+  incomplete (`MODEL PANEL INCOMPLETE`), which still blocks PASS until a full
+  panel has seen it. Two agreeing models + one crashed is not a 2/3 PASS.
+- **Manual-override ledger (E)** — `refs_dir/overrides.json`
+  (`{key: {evidence, rationale, by, ts}}`) converts a *non-identity* FAIL into a
+  recorded PASS with a written rationale. It can **never** rescue a
+  wrong-paper (identity) FAIL. Use it for books, paywalled sources, and — with
+  an evidence-backed rationale — false negatives where the claim is verifiably
+  correct but the LLM could not see it (e.g. the passage sits past the excerpt,
+  or a PDF layout artifact broke a verbatim quote). An override without a
+  rationale is a checker bug.
+- **Canonical JSON (A16)** — `--json out.json` emits per-key per-model
+  `v4_verdict` + occurrence objects + `gate.blockers`, with consistency
+  assertions that fail the run on contradictory state.
+- **SHA-256 staleness abort** — the manuscript + bib are hashed at start; if
+  either changes during the run, the run aborts (`exit 3`) rather than emit a
+  report against a moving target.
+- **Duplicate-key check** — the `.bib`/`\bibitem` scan flags a key defined
+  twice (previously silently shadowed).
 
 ## v3.6 — the bibliographic-completeness lint (BINDING)
 
@@ -183,9 +221,11 @@ $VENV $SCRIPT paper.tex --cap-usd 15.00
 | `--bib`      | auto    | Original `.bib` for the v3.6 completeness lint (auto-detected from `\bibliography{}` beside the tex; pass explicitly for converted copies) |
 | `--refs-dir` | none    | Directory of `<key>.pdf` files. Used in place of URL fetch.   |
 | `--report`   | stdout  | Write Markdown report to this path                            |
+| `--json`     | none    | Write canonical JSON (per-key per-model v4_verdict + gate)    |
 | `--cap-usd`  | 5.00    | Hard cost ceiling; harness aborts before exceeding            |
 | `--workers`  | 3       | Parallel model calls per citation                             |
 | `--only`     | (all)   | Comma-separated bibitem keys to verify (debugging)            |
+| `--allow-scihub` | off  | Permit the Sci-Hub last-resort step in the acquisition ladder |
 
 ### Cost expectation
 
