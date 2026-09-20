@@ -4,9 +4,47 @@ description: Verify every citation in a LaTeX paper. Deterministic DOI/arXiv/tit
 whenToUse: When asked to check citations, verify a bibliography, confirm every reference resolves, or validate claim support in a .tex manuscript
 ---
 
-# check-citations (v4.0)
+# check-citations (v4.1)
 
 Verifies every citation in a LaTeX manuscript. The metadata-matching layer is **deterministic code** (`metadata_check.py`); LLMs are reserved for fuzzy judgments (claim support, archival quality).
+
+## v4.1 — Phase I PDF hard lockout + deterministic gate (BINDING)
+
+v4.1 makes a false green light **programmatically impossible**. Two hard stops:
+
+**Phase I — PDF hard lockout (runs FIRST, before any LLM call).** Every
+citation must have a readable local PDF before the audit starts. The
+acquisition ladder (`open/preprint → journal → github → sci-hub`, sci-hub ON by
+default) runs up-front for every key. If **any** source is unobtainable, the
+whole run STOPS (exit `4`), prints the missing papers with their DOI/arXiv
+http links for the user to obtain, and makes **zero** model calls. A manuscript
+that can never pass the gate must not cost model money to audit.
+
+**Phase II — the deterministic gate.** The auditor emits `citation_audit.json`
+(a canonical three-state PASS/FAIL/UNKNOWN record) and reports only
+`AUDITOR RUN: COMPLETED`/`ABORTED`. It **never** decides publication readiness.
+A separate executable — `publication_gate.py` — is the *only* thing that can
+emit `PUBLICATION READINESS: PASS`:
+
+```bash
+python ~/claude/paper-tools/check-citations/publication_gate.py citation_audit.json
+```
+
+The gate applies a strict schema, independently re-verifies the input hashes
+and the cited-key set against the CURRENT files, then ANDs **every** mandatory
+predicate (build, citation_keys, each bibliography entry's identity/metadata/
+fulltext/source_type_policy, each occurrence's claim_support/claim_strength/
+quantitative/quotation, consistency). Any `UNKNOWN`/`FAIL`/absent field is
+false. On PASS it writes `.publication_ready` (hashes + timestamp); on any
+failure it deletes `.publication_ready` and writes `.publication_failed`. Exit
+`0` = PASS, `1` = FAIL.
+
+Manual overrides are **record-only**: they may supply new evidence, never
+bypass a required predicate. A missing full text is `fulltext != PASS` and
+fails the gate no matter what.
+
+Full spec: `ARCHITECTURE.md` beside this file. Tests:
+`tests/test_publication_gate.py`.
 
 ## v4.0 — the publication gate (BINDING)
 

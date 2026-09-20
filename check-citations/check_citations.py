@@ -1863,6 +1863,7 @@ def run(tex_path: Path, *, report_path: Path | None,
         bib_path: Path | None = None,
         json_path: Path | None = None) -> int:
     raw = tex_path.read_text(encoding="utf-8")
+    tex_path = tex_path.resolve()
     text = strip_tex_comments(raw)
     body, bib = split_body_and_bib(text)
     bibitems = parse_bibitems(bib)
@@ -1872,6 +1873,8 @@ def run(tex_path: Path, *, report_path: Path | None,
     # recheck at the end; a file that moved under us invalidates the run.
     if bib_path is None:
         bib_path = autodetect_bib(tex_path, text)
+    if bib_path:
+        bib_path = bib_path.resolve()
     tex_sha = sha256_file(tex_path)
     bib_sha = sha256_file(bib_path) if (bib_path and bib_path.is_file()) else None
 
