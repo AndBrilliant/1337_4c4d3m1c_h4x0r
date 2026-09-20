@@ -63,6 +63,27 @@ from metadata_check import metadata_check, MetadataReport  # type: ignore
 from bib_to_bibitems import parse_bib as parse_bibtex  # type: ignore
 
 MODELS_TO_USE = ["opus", "gpt-5.4", "deepseek"]
+
+# v4.0 — publication gate.  Version is machine-readable: every report
+# (Markdown + JSON) states it, and clients (OpenCode, LibreChat) must show
+# the same value; verify_checker.sh enforces this across machines.
+CHECKER_VERSION = "4.0"
+
+
+def checker_git_commit() -> str:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent),
+             "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def sha256_file(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 PDFTOTEXT_BIN = shutil.which("pdftotext") or "/opt/homebrew/bin/pdftotext"
 
 # Full-text gate (v3.4, BINDING).  A citation may reach a green PASS ONLY when
@@ -130,6 +151,14 @@ class BibItem:
     arxiv: str = ""
     url: str = ""
     isbn: str = ""
+    # v4.0 native-BibTeX fields (empty in \bibitem mode).  When present the
+    # deterministic identity check uses these structured values instead of
+    # re-parsing rendered bibitem text — the parser whose heuristics once
+    # produced first-author "Systems" and "Human".
+    entry_type: str = ""
+    title: str = ""
+    bib_authors: list[str] = field(default_factory=list)
+    bib_etal: bool = False
 
     def canonical_url(self) -> str:
         if self.doi:
@@ -139,6 +168,77 @@ class BibItem:
         if self.url:
             return self.url
         return ""
+
+
+def bib_surnames(author_field: str) -> tuple[list[str], bool]:
+    """Surnames from a BibTeX author field + whether 'others' truncates.
+
+    'and'-separated names; surname = final whitespace token, with a leading
+    lowercase von-particle kept attached (van der Waals -> van der Waals).
+    'others'/et-al. mark truncation.
+    """
+    names = re.split(r"\s+and\s+|\s*\&\s*", author_field.strip())
+    out, etal = [], False
+    for n in names:
+        n = n.strip().strip(",")
+        if not n:
+            continue
+        if re.fullmatch(r"(others|et al\.?|u\. a\.)", n, re.IGNORECASE):
+            etal = True
+            continue
+        n = n.replace("{", " ").replace("}", " ")
+        toks = [t for t in n.split() if t]
+        if not toks:
+            continue
+        sur = toks[-1]
+        if len(toks) > 1 and toks[-2][:1].islower():
+            sur = toks[-2] + " " + sur
+        out.append(sur.lower())
+    return out, etal
+
+
+def native_bibitems(bib_path: Path) -> tuple[list["BibItem"], list[str]]:
+    """Parse a real .bib into BibItems. Returns (items, errors).
+
+    v4.0 native mode: the checker audits the ACTUAL bibliography file
+    (fields read structurally), never a converted rendering. Duplicate keys
+    are a hard parse error — a duplicate silently shadows an entry and was
+    one of the ways stale state masqueraded as an audit.
+    """
+    entries = parse_bibtex(bib_path.read_text(encoding="utf-8",
+                                              errors="replace"))
+    items, errors, seen = [], [], set()
+    for e in entries:
+        etype = (e.get("type") or "").lower()
+        if etype in ("comment", "string", "preamble"):
+            continue
+        key = e.get("key", "?")
+        if key in seen:
+            errors.append(f"duplicate BibTeX key: '{key}'")
+            continue
+        seen.add(key)
+        authors, etal = bib_surnames(e.get("author", ""))
+        venue = (e.get("journal") or e.get("booktitle") or "").strip()
+        raw_bits = [e.get("author", ""), e.get("title", "")]
+        if venue:
+            raw_bits.append(venue)
+        for f in ("volume", "pages", "year"):
+            if e.get(f):
+                raw_bits.append(e[f])
+        doi = (e.get("doi") or "").strip().rstrip(",")
+        eprint = (e.get("eprint") or "").strip().rstrip(",")
+        if doi:
+            raw_bits.append(f"doi:{doi}")
+        if eprint:
+            raw_bits.append(f"arXiv:{eprint}")
+        bi = BibItem(key=key, raw=" ".join(b for b in raw_bits if b),
+                     doi=doi, arxiv=eprint,
+                     url=(e.get("url") or "").strip(),
+                     entry_type=etype,
+                     title=re.sub(r"[{}]", "", e.get("title", "")),
+                     bib_authors=authors, bib_etal=etal)
+        items.append(bi)
+    return items, errors
 
 
 def parse_bibitems(bib: str) -> list[BibItem]:
@@ -948,25 +1048,36 @@ PAGE/PDF TEXT (first ~6-12 KB):
 THE MANUSCRIPT CITES IT IN THESE CONTEXTS:
 {contexts}
 
-Evaluate these dimensions:
-  A) supports_claim — Does the cited paper actually support what the
-                      manuscript says about it in the quoted contexts?
-                      Flag if the manuscript's claim looks unsupported,
-                      overstated, or misattributed. Quote evidence verbatim.
-  B) standard       — Is this an archival, citable source (journal,
-                      conference, arXiv, book, Zenodo with DOI)?
-                      Flag non-archival blog posts, dead links, or
-                      marketing copy.
+Evaluate per OCCURRENCE (v4.0, binding):
+Each numbered context above is one citation occurrence in the manuscript.
+For EVERY occurrence decide whether the cited work — as shown in the
+evidence text — actually supports what THAT sentence claims. A paper being
+topically related is NOT support. Judge claim strength: if the manuscript
+says "causes/demonstrates/proves" but the source only shows
+"associated/suggests/reports", that occurrence is FAIL (overstatement).
+If the manuscript quotes or cites an exact number, verify that number
+appears in the evidence with the same population/benchmark; a mismatch is
+FAIL. PASS is only allowed when you can point to a passage: quote it
+VERBATIM (a few words from the cited work) and give its location
+(abstract / section / page / table). No located quote -> no PASS.
 
-Return JSON of the form:
+Also judge once, for the source as a whole:
+  standard — archival, citable source (journal, conference, arXiv, book,
+             Zenodo-with-DOI)? Blog posts / dead links / marketing copy
+             are FAIL.
+
+Return ONLY JSON of this exact form:
 {{
-  "verdict": "PASS" | "FLAG",
-  "supports_claim":   {{"status": "PASS"|"FAIL"|"N/A", "note": "..."}},
-  "standard":         {{"status": "PASS"|"FAIL"|"N/A", "note": "..."}},
+  "occurrences": [
+    {{"id": <n>, "verdict": "PASS"|"FAIL",
+      "evidence": "<verbatim quote from the cited work or empty>",
+      "location": "<abstract|section|page|table>", "note": "<short>"}}
+  ],
+  "standard": {{"status": "PASS"|"FAIL", "note": "..."}},
   "overall_note": "<one-sentence summary>"
 }}
-verdict = PASS iff neither dimension is FAIL.
-Be terse but specific in the notes.  Quote any mismatch verbatim."""
+Do NOT return an aggregate verdict field. One occurrence verdict must be
+given per listed occurrence id. Be terse but specific."""
 
 
 def build_prompt(item: BibItem, ev: Evidence,
@@ -1021,6 +1132,48 @@ def parse_verdict(text: str) -> dict[str, Any]:
             except Exception:
                 pass
     return {"verdict": "PARSE_ERROR", "raw": text[:800]}
+
+
+def normalize_model_verdict(v: dict[str, Any],
+                            n_occ: int) -> tuple[str, list[dict], str]:
+    """v4.0 (A6/A7/A13): reduce a model's occurrence-level JSON to one
+    verdict for the key + per-occurrence records.
+
+    PASS requires: every occurrence PASS *with a verbatim evidence quote of
+    a real length* AND standard != FAIL.  A PASS without located evidence is
+    FLAG (no evidence, no PASS).  Any occurrence FAIL -> key FAIL.  Model /
+    transport states (MODEL_UNAVAILABLE, CALL_ERROR, PARSE_ERROR, N/A) pass
+    through unchanged — they are NOT dissent (A12).
+    """
+    state = v.get("verdict")
+    if state in ("MODEL_UNAVAILABLE", "CALL_ERROR", "PARSE_ERROR", "N/A"):
+        return state, (v.get("occurrences") or []), (
+            v.get("overall_note") or v.get("error") or "")
+    occs = v.get("occurrences") or []
+    if not occs and state in ("FAIL", "FLAG"):
+        return (state, [], (v.get("overall_note") or "")[:300])
+    if not occs and state == "PASS":
+        # A PASS with zero per-occurrence records has no located evidence.
+        return ("FLAG" if n_occ else "PASS", [],
+                "legacy verdict without per-occurrence evidence")
+    std = (v.get("standard") or {})
+    if not occs:
+        return "FLAG", [], ("no per-occurrence verdicts returned (schema "
+                            "violation) — treated as no located evidence")
+    bad = []
+    for o in occs:
+        if o.get("verdict") == "FAIL":
+            bad.append(f"occ {o.get('id')} FAIL: {o.get('note','')[:80]}")
+        elif len((o.get("evidence") or "").strip()) < 15:
+            bad.append(f"occ {o.get('id')} PASS-without-quote (A13)")
+    if isinstance(std, dict) and std.get("status") == "FAIL":
+        bad.append("standard FAIL: " + str(std.get("note", ""))[:80])
+    if len(occs) < n_occ:
+        bad.append(f"models judged {len(occs)}/{n_occ} occurrences")
+    if bad:
+        return "FAIL" if any("FAIL" in b for b in bad) else "FLAG", occs, \
+            "; ".join(bad)[:300]
+    return "PASS", occs, (v.get("overall_note") or "")[:300]
 
 
 # Per-process set of models that have proven unreachable (account-level
@@ -1195,6 +1348,25 @@ class CitationResult:
     hard_fail: bool = False
     meta_report: MetadataReport | None = None  # v3: deterministic metadata result
     incomplete_fields: list[str] = field(default_factory=list)  # v3.6 lint
+    occurrence_count: int = 0        # v4: \cite occurrences of this key
+    manual_override: dict | None = None  # v4: recorded manual override (E)
+
+    def model_state(self, model: str) -> str:
+        v = self.by_model.get(model) or {}
+        return str(v.get("v4_verdict") or v.get("verdict") or "MISSING")
+
+    @property
+    def model_unavailable(self) -> bool:
+        # A12: a model that could not run is NOT dissent and NOT a pass;
+        # it blocks any policy requiring full-panel agreement.
+        return any(self.model_state(m) in
+                   ("MODEL_UNAVAILABLE", "CALL_ERROR", "PARSE_ERROR",
+                    "MISSING") for m in MODELS_TO_USE)
+
+    @property
+    def has_claim_verdicts(self) -> bool:
+        return any(self.model_state(m) in ("PASS", "FAIL", "FLAG")
+                   for m in MODELS_TO_USE)
 
     @property
     def metadata_fail(self) -> bool:
@@ -1242,7 +1414,10 @@ class CitationResult:
                 self.journal_field_mismatch or not self.evidence.has_full_text
                 or self.incomplete_fields):
             return False
-        verdicts = [v.get("verdict") for v in self.by_model.values()]
+        # v4 (A12): unanimity is evaluated over the FULL panel; a model that
+        # did not run leaves state != PASS, so the key cannot pass — but the
+        # status label distinguishes unavailability from real disagreement.
+        verdicts = [self.model_state(m) for m in MODELS_TO_USE]
         return (len(verdicts) == len(MODELS_TO_USE)
                 and all(v == "PASS" for v in verdicts))
 
@@ -1265,7 +1440,17 @@ class CitationResult:
                     "not findable without: " + ", ".join(self.incomplete_fields))
         if self.unanimous_pass:
             return "✓ unanimous PASS"
-        return "⚠ dissent / FLAG"
+        states = [self.model_state(m) for m in MODELS_TO_USE]
+        if all(s == "N/A" for s in states):
+            return "N/A — deterministic-only run (claim support unverified)"
+        if any(s in ("MODEL_UNAVAILABLE", "CALL_ERROR", "PARSE_ERROR",
+                     "MISSING") for s in states):
+            return ("⛔ BLOCKED — model unavailable: full-panel claim verdict "
+                    "missing (A12; NOT dissent)")
+        if "FAIL" in states:
+            return ("⚠ CLAIM FAIL — occurrence-level or standard FAIL "
+                    "(A6/A7/A13)")
+        return "⚠ FLAG — evidence/schema shortfall or model disagreement"
 
 
 def md_report(results: list[CitationResult], orphan_bib: list[str],
@@ -1279,7 +1464,8 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
     if unav:
         lines.append(f"- models reachable: {', '.join(avail)} (verdicts above are from these)")
         lines.append(f"- models UNREACHABLE this run: {', '.join(unav)} "
-                     f"(spend limit / quota / auth; not counted against unanimity)")
+                     f"(spend limit / quota / auth; v4.0 A12: NOT dissent, but "
+                     f"blocks full-panel readiness)")
     else:
         lines.append(f"- models: {', '.join(MODELS_TO_USE)}")
     lines.append(f"- bibitems checked: {len(results)}")
@@ -1499,16 +1685,36 @@ def run(tex_path: Path, *, report_path: Path | None,
         only: set[str] | None,
         refs_dir: Path | None,
         no_llm: bool = False,
-        bib_path: Path | None = None) -> int:
+        bib_path: Path | None = None,
+        json_path: Path | None = None) -> int:
     raw = tex_path.read_text(encoding="utf-8")
     text = strip_tex_comments(raw)
     body, bib = split_body_and_bib(text)
     bibitems = parse_bibitems(bib)
     cite_ctx = find_cite_contexts(body)
 
-    lint: dict[str, dict[str, Any]] | None = None
+    # v4.0 — input hashing (A2): record exactly what is being audited, and
+    # recheck at the end; a file that moved under us invalidates the run.
     if bib_path is None:
         bib_path = autodetect_bib(tex_path, text)
+    tex_sha = sha256_file(tex_path)
+    bib_sha = sha256_file(bib_path) if (bib_path and bib_path.is_file()) else None
+
+    integrity_errors: list[str] = []
+    native_mode = False
+    if bib_path and bib_path.is_file():
+        native_items, dup_errors = native_bibitems(bib_path)
+        if native_items:
+            native_mode = True
+            integrity_errors.extend(dup_errors)
+            bibitems = native_items
+            print(f"[mode ] native BibTeX audit: {len(bibitems)} entries from "
+                  f"{bib_path.name} (fields read structurally; "
+                  f"bibitem-text heuristics bypassed)", file=sys.stderr)
+    if not bibitems:
+        integrity_errors.append("no bibliographic entries found in tex/bib")
+
+    lint: dict[str, dict[str, Any]] | None = None
     if bib_path and bib_path.is_file():
         lint = completeness_lint(bib_path)
         n_inc = sum(1 for v in lint.values() if v["missing"])
@@ -1612,6 +1818,11 @@ def run(tex_path: Path, *, report_path: Path | None,
             item.raw,
             ev.fetched if ev.source == "url" else None,
             ev.pdf_path.name if ev.source == "pdf" and ev.pdf_path else None,
+            bib_title_override=item.title or None,
+            bib_authors_override=item.bib_authors or None,
+            bib_etal_override=item.bib_etal if item.bib_authors else None,
+            bib_doi_override=item.doi or None,
+            bib_arxiv_override=item.arxiv or None,
         )
         print(f"  meta-check : {meta_report.verdict} — "
               f"{'; '.join(meta_report.rationale)[:200]}",
@@ -1701,11 +1912,19 @@ def run(tex_path: Path, *, report_path: Path | None,
                 print(f"  ▸ {m:9s} → {verdict:5s}  {note}",
                       file=sys.stderr)
 
+        # v4.0 (A6/A7/A13): reduce each model's per-occurrence JSON to one
+        # verdict; PASS without a located quote is not a PASS.
+        for m, mv in by_model.items():
+            nv, occs, note = normalize_model_verdict(mv, len(ctxs))
+            mv["v4_verdict"] = nv
+            mv["v4_occurrences"] = occs
+            mv["v4_note"] = note
+
         r = CitationResult(
             key=item.key, bibitem_raw=item.raw, canonical_url=url,
             evidence=ev, orphan_in_body=(item.key in orphan_bib),
             contexts=ctxs, by_model=by_model, hard_fail=False,
-            meta_report=meta_report,
+            meta_report=meta_report, occurrence_count=len(ctxs),
         )
         results.append(r)
 
@@ -1727,7 +1946,163 @@ def run(tex_path: Path, *, report_path: Path | None,
             r.incomplete_fields = list(
                 lint.get(r.key, {}).get("missing", []))
 
+    # v4.0 (E): recorded manual overrides — refs_dir/overrides.json.
+    # {key: {"evidence": "...", "rationale": "...", "by": "...", "ts": "..."}}
+    # An override converts a non-identity FAIL into a recorded PASS; it can
+    # NEVER rescue a wrong-paper (identity) FAIL, and nothing silently
+    # becomes PASS without a written rationale.
+    overrides: dict[str, Any] = {}
+    if refs_dir and (refs_dir / "overrides.json").is_file():
+        try:
+            overrides = json.loads(
+                (refs_dir / "overrides.json").read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            integrity_errors.append(f"overrides.json parse error: {e}")
+    for r in results:
+        if r.key in overrides:
+            r.manual_override = overrides[r.key]
+
+    def effective_pass(r: "CitationResult") -> bool:
+        if r.metadata_fail:          # wrong paper: overrides cannot rescue it
+            return False
+        if r.manual_override:
+            return True
+        return r.unanimous_pass
+
+    # v4.0 (A17): the final gate. Everything unresolved is a blocker;
+    # reaching the end of the program is NOT success.
+    blockers: list[str] = [f"KEY INTEGRITY — {e}" for e in integrity_errors]
+    blockers += [f"MISSING BIBTEX ENTRY — \\cite{{{k}}} has no entry in the "
+                 f"audited bibliography" for k in orphan_cite]
+    for r in results:
+        if effective_pass(r):
+            continue
+        if r.metadata_fail:
+            note = (" (override recorded but identity still wrong)"
+                    if r.manual_override else "")
+            blockers.append(f"IDENTITY FAIL — {r.key}{note}: "
+                            f"{'; '.join(r.meta_report.rationale[:2])}")
+        elif r.hard_fail:
+            blockers.append(
+                f"SOURCE_UNAVAILABLE ({r.evidence.classification}) — "
+                f"{r.key}: {r.evidence.reason[:140]}")
+        elif r.needs_full_text:
+            blockers.append(f"SOURCE_UNAVAILABLE (needs full text) — {r.key}")
+        elif r.wrong_arxiv_same_paper:
+            blockers.append(f"WRONG ARXIV ID — {r.key} (same paper; swap eprint)")
+        elif r.author_mismatch_same_paper:
+            blockers.append(f"AUTHOR MISMATCH — {r.key}")
+        elif r.journal_field_mismatch:
+            blockers.append(f"JOURNAL FIELD MISMATCH — {r.key}")
+        elif r.incomplete_fields:
+            blockers.append(f"INCOMPLETE BIB FIELDS — {r.key}: "
+                            f"{', '.join(r.incomplete_fields)}")
+        elif no_llm:
+            pass  # deterministic issues already listed; claim-support
+                  # unverified is reported once, globally
+        elif r.model_unavailable:
+            bad = [m for m in MODELS_TO_USE if r.model_state(m) != "PASS"]
+            blockers.append(f"MODEL PANEL INCOMPLETE — {r.key}: "
+                            f"{','.join(bad)} (A12: unavailable ≠ dissent)")
+        elif "CLAIM FAIL" in r.status_label:
+            blockers.append(f"CLAIM FAIL — {r.key}")
+        else:
+            blockers.append(f"FLAG — {r.key}")
+    if len(results) < len(bibitems):
+        blockers.append(f"RUN INCOMPLETE — budget/cap stopped the loop: only "
+                        f"{len(results)}/{len(bibitems)} keys audited")
+    if no_llm:
+        blockers.append("CLAIM SUPPORT UNVERIFIED — deterministic-only run "
+                        "(--no-llm): readiness cannot PASS without the "
+                        "claim-support audit")
+
+    # v4.0 (A2): inputs must not have moved during the run.
+    aborted = (sha256_file(tex_path) != tex_sha
+               or (sha256_file(bib_path)
+                   if bib_path and bib_path.is_file() else None) != bib_sha)
+
     report = md_report(results, orphan_bib, orphan_cite, cost, refs_dir, lint)
+    gate = ["", "## Publication gate (v4.0)", "",
+            f"- RUN STATUS: {'ABORTED — input file changed during run (A2)' if aborted else 'COMPLETED'}",
+            f"- manuscript: `{tex_path}`  sha256 `{tex_sha[:16]}…`",
+            f"- bibliography: `{bib_path or '(bibitem mode)'}`  sha256 `{(bib_sha or 'n/a')[:16]}…`",
+            f"- checker v{CHECKER_VERSION} (commit {checker_git_commit()}); "
+            f"panel: {', '.join(MODELS_TO_USE)}; unavailable: "
+            f"{', '.join(sorted(_UNAVAILABLE_MODELS)) or 'none'}",
+            f"- citation occurrences audited: "
+            f"{sum(len(r.contexts) for r in results)} across {len(results)} keys",
+            f"- PUBLICATION READINESS: "
+            f"{'PASS' if (not blockers and not aborted) else 'FAIL — DO NOT SUBMIT'}"]
+    if blockers:
+        gate.append("")
+        gate.append("  BLOCKERS:")
+        gate += [f"  {i}. {b}" for i, b in enumerate(blockers, 1)]
+    report += "\n".join(gate) + "\n"
+
+    # v4.0 (A16): machine-readable canonical record; the Markdown above is
+    # generated from the same in-memory results the JSON serializes.
+    if json_path:
+        payload = {
+            "checker": {"version": CHECKER_VERSION,
+                        "commit": checker_git_commit(),
+                        "models": MODELS_TO_USE,
+                        "unavailable": sorted(_UNAVAILABLE_MODELS)},
+            "inputs": {"tex": str(tex_path), "tex_sha256": tex_sha,
+                       "bib": str(bib_path) if bib_path else None,
+                       "bib_sha256": bib_sha,
+                       "refs_dir": str(refs_dir) if refs_dir else None,
+                       "changed_during_run": aborted},
+            "cost": cost,
+            "summary": {
+                "keys_audited": len(results), "keys_in_bibliography": len(bibitems),
+                "citation_occurrences": sum(len(r.contexts) for r in results),
+                "unanimous_pass": sum(1 for r in results if r.unanimous_pass),
+                "effective_pass": sum(1 for r in results if effective_pass(r)),
+                "hard_fail": sum(1 for r in results if r.hard_fail),
+                "metadata_fail": sum(1 for r in results if r.metadata_fail),
+                "orphan_cite": orphan_cite, "orphan_bib": orphan_bib},
+            "citations": [{
+                "key": r.key,
+                "entry_type": next((b.entry_type for b in bibitems
+                                    if b.key == r.key), ""),
+                "status": r.status_label,
+                "effective_pass": effective_pass(r),
+                "canonical_url": r.canonical_url,
+                "occurrences": len(r.contexts),
+                "evidence": {
+                    "source": r.evidence.source,
+                    "classification": r.evidence.classification,
+                    "reason": r.evidence.reason,
+                    "pdf": (r.evidence.pdf_path.name
+                            if r.evidence.pdf_path else None),
+                    "pdf_sha256": (sha256_file(r.evidence.pdf_path)
+                                   if r.evidence.pdf_path
+                                   and r.evidence.pdf_path.is_file() else None)},
+                "metadata": {"verdict": (r.meta_report.verdict
+                                         if r.meta_report else None),
+                             "rationale": (r.meta_report.rationale[:4]
+                                           if r.meta_report else [])},
+                "completeness": (lint.get(r.key) if lint else None),
+                "panel": {m: r.model_state(m) for m in MODELS_TO_USE},
+                "per_model": {m: {k: vv for k, vv in v.items()
+                                  if k in ("verdict", "v4_verdict",
+                                           "v4_occurrences", "v4_note",
+                                           "error")}
+                              for m, v in r.by_model.items()},
+                "override": r.manual_override,
+            } for r in results],
+            "gate": {"status": ("PASS" if (not blockers and not aborted)
+                                else "FAIL"),
+                     "blockers": blockers},
+        }
+        # A16 consistency assertions — contradictory state is a report failure.
+        assert len(payload["citations"]) == len(results)
+        assert payload["summary"]["unanimous_pass"] <= payload["summary"]["effective_pass"]
+        assert (payload["summary"]["keys_audited"] <=
+                payload["summary"]["keys_in_bibliography"] or aborted)
+        json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"[done] JSON → {json_path}", file=sys.stderr)
+
     if report_path:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(report, encoding="utf-8")
@@ -1735,8 +2110,21 @@ def run(tex_path: Path, *, report_path: Path | None,
     else:
         print(report)
 
-    n_problems = sum(1 for r in results if not r.unanimous_pass)
-    return 1 if n_problems or orphan_bib or orphan_cite else 0
+    if aborted:
+        print("RUN STATUS: ABORTED — an input file changed during the run",
+              file=sys.stderr)
+        print("PUBLICATION READINESS: FAIL — DO NOT SUBMIT", file=sys.stderr)
+        return 3
+    print(f"RUN STATUS: COMPLETED — checker v{CHECKER_VERSION}",
+          file=sys.stderr)
+    if not blockers:
+        print("PUBLICATION READINESS: PASS", file=sys.stderr)
+        return 0
+    print(f"PUBLICATION READINESS: FAIL — DO NOT SUBMIT "
+          f"({len(blockers)} blocker(s); see report)", file=sys.stderr)
+    for i, b in enumerate(blockers, 1):
+        print(f"  BLOCKER {i}. {b}", file=sys.stderr)
+    return 1
 
 
 def main() -> int:
@@ -1783,7 +2171,12 @@ def main() -> int:
                          "completeness lint (journal/booktitle/volume/pages "
                          "presence). Auto-detected from \\bibliography{...} "
                          "beside the .tex when omitted; required when the "
-                         "checker runs on a bibitem-converted copy.")
+                         "checker runs on a bibitem-converted copy. "
+                         "v4.0: when a real .bib is supplied it is audited "
+                         "NATIVELY (structured fields; no conversion step).")
+    ap.add_argument("--json", type=Path, default=None,
+                    help="v4.0 (A16): write the canonical machine-readable "
+                         "audit record to this path.")
     args = ap.parse_args()
     only = {k.strip() for k in args.only.split(",") if k.strip()} or None
     global _PDF_REQUIRED, _ALLOW_SCIHUB
@@ -1797,7 +2190,7 @@ def main() -> int:
     return run(args.tex, report_path=args.report,
                cap_usd=args.cap_usd, workers=args.workers, only=only,
                refs_dir=args.refs_dir, no_llm=args.no_llm,
-               bib_path=args.bib)
+               bib_path=args.bib, json_path=args.json)
 
 
 if __name__ == "__main__":

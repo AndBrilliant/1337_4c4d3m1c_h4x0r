@@ -715,18 +715,37 @@ def _check_journal_fields(r: MetadataReport) -> None:
 
 
 def metadata_check(bibitem_raw: str, fetched: dict | None,
-                   pdf_path_basename: str | None = None) -> MetadataReport:
+                   pdf_path_basename: str | None = None,
+                   bib_title_override: str | None = None,
+                   bib_authors_override: list[str] | None = None,
+                   bib_etal_override: bool | None = None,
+                   bib_doi_override: str | None = None,
+                   bib_arxiv_override: str | None = None) -> MetadataReport:
     """Apply the deterministic checks. Pure function.
 
     Returns a MetadataReport with `verdict ∈ {"PASS","FLAG","FAIL",
     "WRONG_ARXIV_SAME_PAPER"}` plus rationale strings explaining every
     decision (no hidden logic).
+
+    v4.0: native-BibTeX callers pass the *bib-field-derived* title/authors/
+    DOI/arXiv as overrides so the fragile bibitem-text heuristics (which
+    once produced first-author "Systems" and "Human") never run on inputs
+    where the structured fields are known.
     """
     r = MetadataReport()
     r.bib_doi    = extract_doi(bibitem_raw)
     r.bib_arxiv  = extract_arxiv(bibitem_raw)
     r.bib_title  = extract_bibitem_title(bibitem_raw)
     r.bib_authors, r.bib_etal = extract_bib_authors(bibitem_raw)
+    if bib_doi_override:
+        r.bib_doi = bib_doi_override
+    if bib_arxiv_override:
+        r.bib_arxiv = bib_arxiv_override
+    if bib_title_override:
+        r.bib_title = bib_title_override
+    if bib_authors_override is not None:
+        r.bib_authors = bib_authors_override
+        r.bib_etal = bool(bib_etal_override)
     # v3.3 — journal coordinates from MDPI-style bibitems.
     bib_jmeta = extract_mdpi_journal_meta(bibitem_raw)
     r.bib_venue = bib_jmeta.get("venue")
