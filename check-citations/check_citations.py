@@ -279,12 +279,14 @@ def find_cite_contexts(body: str) -> dict[str, list[str]]:
 
 # ── PDF extraction ────────────────────────────────────────────────────
 
-def extract_pdf_text(pdf_path: Path, max_chars: int = 12000) -> tuple[str, str]:
+def extract_pdf_text(pdf_path: Path, max_chars: int = 60000) -> tuple[str, str]:
     """Return (text, error). Uses pdftotext (Poppler) for reliability.
 
-    We grab the first ~12 KB because we need enough for title, authors,
-    abstract, and usually the first content paragraph, so the LLMs can
-    confirm both metadata AND that the cited claim is in the paper.
+    We grab the first ~60 KB because we need enough for title, authors,
+    abstract, and the body passages that carry a cited claim.  The old
+    12 KB default silently truncated papers whose cited claim sits past
+    the abstract (e.g. a mid-paper quote or a theorem stated late in the
+    work), producing false CLAIM FAILs the LLM could not even see.
     """
     if not PDFTOTEXT_BIN or not Path(PDFTOTEXT_BIN).is_file():
         return "", (f"pdftotext binary not found at {PDFTOTEXT_BIN}; "
