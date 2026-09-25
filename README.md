@@ -33,9 +33,27 @@ embarrass yourself before submission":
 | **Citation checker** (`check-citations/`) | Python + at least 1 API key | Verifies every `\bibitem` in a `.tex` file. Resolves DOIs, arXiv IDs, titles deterministically; uses LLMs only for "does this paper actually support the claim". |
 | **Literature library** (`literature/`) | None to read; MCP server to extend | A worked example: 185 cited papers from the F-identity manuscript, each with a verified citation and a one-page summary. |
 | **Graduated dissent** (`graduated-dissent/SKILL.md`) | Python + API keys + the harness repo | Multi-model error-detection pipeline. Two prover models read the paper independently, a judge adjudicates, an arbiter rules. Tuned to catch retraction-worthy bugs. |
+| **Numerics verification** (`verify-atlas-imports/`) | Python + `rundec` (CRunDec) + `scipy` | Manuscript-numerics verification scripts with live web-pulled inputs (PDG Live), printed source lines for every number, and a conventions log. See below. |
 
 Plus an MCP server (`mcp/`) that exposes all of the above as tools that
 Claude Desktop can call from any chat.
+
+---
+
+## Standing rule — register numerics deliverables here
+
+**Every time a manuscript-numerics verification job is run in any chat
+(RG running, threshold bookkeeping, PDG-input checks, etc.), its script and
+output log MUST be registered in this README and mirrored to ganymede
+(`~/claude/paper-tools/`) — indigo, ganymede, and the originating sandbox
+must all carry a copy.** No orphan deliverables on a Desktop or in an
+ephemeral sandbox only.
+
+### Registry
+
+| Date | Tool | What it verifies | Files |
+|---|---|---|---|
+| 2026-09-25 | `verify-atlas-imports/verify_atlas_imports.py` | Up-sector Yukawa ratio 9·Q_U against the Antusch–Hinze–Saad 2026 table; crossing scale 9Q_U=8 (interp + 1-loop RGE); sensitivity + instability of μ*; Task-2 bookkeeping stacks (top decoupled at m_t(m_t) vs pole, 4-loop vs one-lower-order matching) solving for the m_t(m_t) that gives 9Q_U=8.000 at μ=m_b; 1-loop drift coefficients with CKM terms; α_s threshold discontinuity, charm decoupling penalty, m_c pole-series divergence. All PDG inputs fetched fresh from PDG Live 2026 (pdg.lbl.gov) on every run — no remembered values. | `verify_atlas_imports.py`, `verify_atlas_imports.log` (input table with PDG source lines + conventions log), `verify_atlas_imports_deliverables.zip` |
 
 ---
 
@@ -275,6 +293,57 @@ and so on.
 
 ---
 
+## Overleaf — editing a manuscript that lives in Overleaf
+
+Manuscripts here often live in Overleaf, not on disk. **Use git, not the
+browser editor.** Overleaf's CodeMirror surface is slow and error-prone to
+drive with automation; every project is also a real git remote.
+
+**Token**: `~/.keys/overleaf` (mode 600), same convention as the other keys.
+Created at Overleaf → Account Settings → Git integration → *Add another token*.
+The value is shown exactly once, so it is copied straight from the browser
+clipboard to the file (`pbpaste > ~/.keys/overleaf`) rather than transcribed.
+Overleaf caps you at **10 live tokens** — if "Add another token" is greyed
+out, revoke a stale row in that same table first. Tokens cannot be read back
+after creation, so a lost token means issuing a new one.
+
+**Finding the project id**: it is the last path segment of the project URL,
+`https://www.overleaf.com/project/<id>`. To list projects with their ids, open
+`https://www.overleaf.com/project` and read the `href`s. Beware duplicate
+project *titles* — it is common to have several same-named projects (a v1 and
+a v2 of the same preprint); match on "last modified" as well as the name
+before pushing anything.
+
+**The loop:**
+
+```bash
+TOK=$(tr -d '\n' < ~/.keys/overleaf)
+git clone "https://git:$TOK@git.overleaf.com/<project-id>" proj
+cd proj
+#   ... edit the .tex ...
+git add -A && git commit -m "..."
+git push origin HEAD          # branch is main, NOT master
+```
+
+**Gotchas learned the hard way:**
+
+- The default branch is **`main`**. `git push origin master` fails with
+  `src refspec master does not match any`. Use `HEAD` and it always works.
+- Always `sed "s/$TOK/***/g"` on git output — the token is embedded in the
+  remote URL and otherwise shows up in error messages and transcripts.
+- Clone into the scratchpad, never into the paper's own working directory —
+  the Overleaf copy and the local copy usually have **different filenames and
+  different citation styles** (e.g. `.\cite{}` vs `.~\cite{}`). Match the
+  Overleaf file's existing convention when editing; do not paste a fix
+  verbatim from the local copy.
+- A push shows up in Overleaf's history immediately; re-clone to verify rather
+  than trusting the push output.
+- The same paper often exists as **several** Overleaf projects (journal version
+  vs preprints.org version). Fixing one does not fix the others, and that
+  divergence is usually intentional — confirm which targets to update.
+
+---
+
 ## Quick reference
 
 | Command | Does |
@@ -309,6 +378,10 @@ and so on.
 ```
 1337_4c4d3m1c_h4x0r/
 ├── README.md                          this file
+├── verify-atlas-imports/              manuscript-numerics verification (PDG Live inputs)
+│   ├── verify_atlas_imports.py        Yukawa-ratio / threshold-bookkeeping verifier
+│   ├── verify_atlas_imports.log       full output: input table + results + conventions log
+│   └── verify_atlas_imports_deliverables.zip
 ├── setup.sh                           install script
 ├── setup_keys.py                      API-key wizard
 ├── requirements.txt                   Python deps
