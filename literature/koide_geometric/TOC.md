@@ -28,6 +28,7 @@
 - [Li & Ma 2006](li_ma_2006/one_pager.md) — *Energy scale independence of Koide's relation,* PRD 73 (2006) 013009. Koide deviation is essentially RG-invariant — bridge to §8.
 - [Kartavtsev 2011](kartavtsev_2011/one_pager.md) — *A remark on the Koide relation for quarks,* arXiv:1111.0480. Quark generalization; ΔK_q crosses zero under RG at a fixed-point-like scale.
 - [Rivero & Gsponer 2005](rivero_gsponer_2005/one_pager.md) — *The strange formula of Dr. Koide,* arXiv:hep-ph/0505220. Historical/bibliographical review.
+- [Austin 2026](../koide/austin_2026_mpla/one_pager.md) — *A unified geometric, variational, and Minkowski-embedded perspective on the Koide leptonic mass relation,* Mod. Phys. Lett. A 41 (2026) 2650144 [DOI:10.1142/S0217732326501440]. Peer-reviewed systematization of the 45°/democratic-angle reading, a (1,2)-signature null-cone embedding, and scale-invariant variational reformulations — same Foot-1994 lineage, no dynamics claimed. (Slot lives in `koide/`.)
 
 ---
 

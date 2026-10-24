@@ -94,3 +94,7 @@ Manuscripts whose primary contribution is Koide-relation phenomenology, family-g
 - [BES 1992](bes_1992/one_pager.md) — Bai et al., PRL 69 (1992) 3021, the BES vindication of Koide's 1982 m_τ prediction.
 - [BES 1996](bes_1996/one_pager.md) — PRD 53 (1996) 20, expanded BES tau-mass measurement with more decay channels.
 - [Belle II 2023](belle_ii_2023/one_pager.md) — arXiv:2305.19116, m_τ = 1777.09 ± 0.08 ± 0.11 MeV from 190 fb⁻¹; current most-precise single measurement.
+
+## K. Recent structural analyses (2020s–2026)
+
+- [Austin 2026](austin_2026_mpla/one_pager.md) — *A unified geometric, variational, and Minkowski-embedded perspective on the Koide leptonic mass relation*, **Mod. Phys. Lett. A 41 (2026) 2650144**. Peer-reviewed systematization of the 45°/democratic-angle reading plus null-cone (signature (1,2)) and scale-invariant variational reformulations; Qu ≈ 0.90, Qd ≈ 0.74 — charged leptons unique. Cross-indexed in `koide_geometric/`.
