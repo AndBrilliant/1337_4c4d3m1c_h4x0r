@@ -22,7 +22,9 @@
 ## Supporting (✦)
 
 - [Polchinski 1992](polchinski_1992/one_pager.md) — *Effective field theory and the Fermi surface,* TASI lectures [arXiv:hep-th/9210046]. Textbook HEP-style EFT power counting applied to CM; BCS as RG-relevant.
+- [Wang et al. 2019](wang_2019/one_pager.md) — *Interlayer correlated fractional quantum Hall state in the ν = 4/5 bilayer system,* **PRB 100 (2019) 245122** [arXiv:1907.08364]. Explicit K-matrix Chern–Simons EFT analysis distinguishing topological phases with identical degeneracy via the Chern-number matrix; CM precedent for "EFT-only" discrimination of phases with identical conventional observables.
 
 ---
 
 *Build status (2026-05-19):* All five entries complete. Volovik 2014 partial-bib from WebFetch (J. Low Temp. Phys.); Volovik-Zubkov 2014, Nambu-Jona-Lasinio 1961, Shankar 1994, Polchinski 1992 have reconstructed sub-citation lists with build-note caveats.
+*Build status (2026-05-24):* Wang et al. 2019 added; bibliography verified from PDF (13 refs).

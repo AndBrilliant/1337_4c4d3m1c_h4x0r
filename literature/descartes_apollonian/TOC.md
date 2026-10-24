@@ -19,6 +19,10 @@
 
 - [Mackenzie 2010](mackenzie_2010/one_pager.md) — *A tisket, a tasket, an Apollonian gasket,* American Scientist 98 (2010) 10. Gateway article; explicit 2D foam / N(r) ∝ r^δ discussion.
 
+## Tier 1 (★ — primary historical source for the Descartes circle theorem)
+
+- [Coxeter 1968](coxeter_1968/one_pager.md) — *The Problem of Apollonius,* American Mathematical Monthly 75:1 (1968) 5–15 [DOI: 10.1080/00029890.1968.11970941]. The canonical statement of the Descartes circle theorem in bend/curvature form, (Σb)²=2Σb², with its n-dimensional generalization (Σb)²=n·Σb²; the classical root of the Soddy/F-identity machinery the manuscript reduces to at Q=2/3. Cited as `Coxeter1968`. (Paywalled T&F; purchased copy added 2026-06-17.)
+
 ## Secondary (†)
 
 - [Yang & Liu 2017](yang_liu_2017/one_pager.md) — *Recursive sequences in the Ford sphere packing,* Chaos, Solitons & Fractals 104 (2017) 35. Useful for explicitly citing Satija's Apollonian↔Hofstadter mapping.
@@ -26,3 +30,4 @@
 ---
 
 *Build status (2026-05-19):* All five entries complete with sub-citations. Satija 2016 EPJ ST has fully verified bibliography (16 refs from PDF); Satija book, Andrade et al. 2005, Mackenzie 2010, Yang-Liu 2017 have reconstructed sub-citation lists with build-note caveats.
+*Update (2026-06-17):* Added `coxeter_1968/` (Descartes circle theorem primary source, manuscript cite `Coxeter1968`); full-text PDF verified.

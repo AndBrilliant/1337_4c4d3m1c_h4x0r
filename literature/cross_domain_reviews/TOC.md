@@ -22,7 +22,9 @@
 ## Supporting (✦)
 
 - [Tsuji, Danshita & Tsuchiya 2023](tsuji_danshita_tsuchiya_2023/one_pager.md) — *Higgs and Nambu–Goldstone modes in CM,* arXiv:2310.17148. Modern cross-domain framing of Higgs/Goldstone modes.
+- [Tong 2016](tong_2016/one_pager.md) — *Lectures on the Quantum Hall Effect,* arXiv:1606.06687 [hep-th]. ≈175-page graduate lectures by a HEP theorist (DAMTP) covering IQHE → FQHE → Chern–Simons EFT → edge-CFT, with explicit CM ↔ HEP dictionary throughout. Submitted to hep-th, not cond-mat — single cleanest "CM-as-HEP" cross-domain pedagogical reference; plasma analogy β = 2/m provides CM precedent for the 2/9 motif.
 
 ---
 
 *Build status (2026-05-19):* All four direct entries complete: Volovik 2003 book (reconstructed refs with caveat), Qi–Zhang 2011 RMP (reconstructed selection), Hasan–Kane 2010 RMP (reconstructed selection), Tsuji et al. 2023 (reconstructed selection). Schnyder 2008 cross-reference already complete in §4 folder.
+*Build status (2026-05-24):* Tong 2016 added; only the §3 (FQH) chapter excerpt held locally; full bibliography in arXiv v2 — sub-citations reconstructed with build-note caveat.

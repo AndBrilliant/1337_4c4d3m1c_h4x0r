@@ -1,0 +1,210 @@
+meta:
+  task: geometric-mean crossover sweep of charged-fermion masses over running scale
+  fetch_timestamp_utc: '2026-09-27T03:36:54Z'
+  pdg_edition: PDG Live 2026 (pdg.lbl.gov/2026/)
+  fetch_policy: PDG LIVE 2026 VALUES ONLY; fetched fresh at freeze time; sweep.py reads only this file
+  generator: scripts/freeze_inputs.py
+sources:
+  light-q:
+    url: https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
+    sha256: 06aa6dd67028048f4accb914778d4c0007d0ef18ec6b5698ec476d76217b54e4
+    bytes: 171144
+  c-q:
+    url: https://pdg.lbl.gov/2026/listings/rpp2026-list-c-quark.pdf
+    sha256: 19e0a4a53f55a1629cd691c3ea5bed9aba3856569917a0ab023cae8474aa955d
+    bytes: 97228
+  b-q:
+    url: https://pdg.lbl.gov/2026/listings/rpp2026-list-b-quark.pdf
+    sha256: 601c756c401589e4fec833df5fa46710339481d6351d6ed78f140afc8b67cf9a
+    bytes: 88559
+  t-q:
+    url: https://pdg.lbl.gov/2026/listings/rpp2026-list-t-quark.pdf
+    sha256: 5913fce27eb82a4b091c6ed1d04be56742904f8bc3a9a73496d44f0e857620dc
+    bytes: 683184
+  qcd:
+    url: https://pdg.lbl.gov/2026/reviews/rpp2026-rev-qcd.pdf
+    sha256: c04c628d76b18610c5fa2a919c6081918a25b55fb971b6af5829f4ca2baa386f
+    bytes: 1074394
+  leptons:
+    url: https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    sha256: 8479aace452921b2b835431ccbf8e01b166e5dc10028bbeda7981cc82e54577e
+    bytes: 86934
+  gauge:
+    url: https://pdg.lbl.gov/2026/tables/rpp2026-sum-gauge-higgs-bosons.pdf
+    sha256: 3c36db905ba91519d11d03b3675680d2314eceae81d5d39293daaee3a83d3132
+    bytes: 83021
+inputs:
+  m_u:
+    value: 2.16
+    error: 0.07
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
+    src_line: "2.16 \xB1 0.07 (CL = 90%) OUR EVALUATION See the ideogram below."
+    scheme: MSbar
+    scale_GeV: 2.0
+    units: MeV
+  m_d:
+    value: 4.7
+    error: 0.07
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
+    src_line: "4.70 \xB1 0.07 (CL = 90%) OUR EVALUATION See the ideogram below."
+    scheme: MSbar
+    scale_GeV: 2.0
+    units: MeV
+  m_s:
+    value: 92.9
+    error: 0.7
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
+    src_line: "92.9 \xB1 0.7 (CL = 90%) OUR EVALUATION See the ideogram below."
+    scheme: MSbar
+    scale_GeV: 2.0
+    units: MeV
+  m_c:
+    value: 1.2729
+    error: 0.0045
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-c-quark.pdf
+    src_line: "1.2729\xB1 0.0045 (CL = 90%) OUR EVALUATION See the ideogram below."
+    scheme: MSbar
+    scale: m_q
+    units: GeV
+  m_b:
+    value: 4.186
+    error: 0.006
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-b-quark.pdf
+    src_line: "4.186 \xB1 0.006 (CL = 90%) OUR EVALUATION See the ideogram below."
+    scheme: MSbar
+    scale: m_q
+    units: GeV
+  m_t_direct:
+    value: 172.6
+    error: 0.27
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-t-quark.pdf
+    src_line: "172.60\xB1 0.27 OUR AVERAGE Error includes scale factor of 1.5. See the ideogram"
+    scheme: direct average (pole-interpreted)
+    units: GeV
+  m_t_ms:
+    value: 162.5
+    error: null
+    err_plus: 2.1
+    err_minus: 1.5
+    src_url: https://pdg.lbl.gov/2026/listings/rpp2026-list-t-quark.pdf
+    src_line: 162.5 + 2.1 / - 1.5 OUR AVERAGE (t-Quark Mass from Cross-Section Measurements, MSbar)
+    scheme: MSbar
+    scale: m_t
+    units: GeV
+  alpha_s:
+    value: 0.118
+    error: 0.0009
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/reviews/rpp2026-rev-qcd.pdf
+    src_line: "\u03B1s (m2Z ) = 0.1180 \xB1 0.0009 (PDG 2025 average) . (9.25)"
+    scheme: QCD coupling at M_Z
+    units: dimensionless
+  m_e:
+    value: 0.51099895069
+    error: 1.6e-10
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    src_line: "Mass m = 0.51099895069 \xB1 0.00000000016 MeV"
+    scheme: pole
+    units: MeV
+  m_mu:
+    value: 105.6583755
+    error: 2.3e-06
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    src_line: "Mass m = 105.6583755 \xB1 0.0000023 MeV"
+    scheme: pole
+    units: MeV
+  m_tau:
+    value: 1776.93
+    error: 0.09
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    src_line: "Mass m = 1776.93 \xB1 0.09 MeV"
+    scheme: pole
+    units: MeV
+  M_Z:
+    value: 91.1879
+    error: 0.002
+    err_plus: null
+    err_minus: null
+    src_url: https://pdg.lbl.gov/2026/tables/rpp2026-sum-gauge-higgs-bosons.pdf
+    src_line: "Mass m = 91.1879 \xB1 0.0020 GeV [e]"
+    scheme: pole
+    units: GeV
+derived:
+  units: mustar and non-G anchors in MeV; G in GeV (as pinned by the task)
+  mustar_MeV: 1883.09937445069
+  two_me_MeV: 1.02199790138
+  G_GeV: 2.306316301179192
+  algebra: mustar = m_e + m_mu + m_tau ; P = 2 m_e ; G = sqrt(3/2) * mustar
+  anchor_menu:
+    mustar: 1883.09937445069
+    two_me: 1.02199790138
+    G: 2.306316301179192
+    anchor_m_tau: 1776.93
+    mustar_plus_mtau: 3660.02937445069
+    two_m_tau: 3553.86
+    half_mustar: 941.549687225345
+    two_mustar: 3766.19874890138
+    three_half_mustar: 2824.6490616760348
+pinned_drift_check:
+  status: PASS
+  pinned:
+    m_u:
+      value: 2.16
+      error: 0.07
+    m_d:
+      value: 4.7
+      error: 0.07
+    m_s:
+      value: 92.9
+      error: 0.7
+    m_c:
+      value: 1.2729
+      error: 0.0045
+    m_b:
+      value: 4.186
+      error: 0.006
+    m_t_direct:
+      value: 172.6
+      error: 0.27
+    m_t_ms:
+      value: 162.5
+      error: null
+    alpha_s:
+      value: 0.118
+      error: 0.0009
+    m_e:
+      value: 0.51099895069
+      error: 1.6e-10
+    m_mu:
+      value: 105.6583755
+      error: 2.3e-06
+    m_tau:
+      value: 1776.93
+      error: 0.09
+  asymmetric:
+    m_t_ms:
+      plus: 2.1
+      minus: 1.5
+  derived_expected:
+    mustar_MeV: 1883.099374
+    G_GeV: 2.306316
+  mismatches: []
