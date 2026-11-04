@@ -1,0 +1,40 @@
+Fresh PDG inputs (GeV):
+  m_d: 4.7  source=https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
+    4.70 ± 0.07 (CL = 90%) OUR EVALUATION See the ideogram below.
+  m_s: 92.9  source=https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
+    92.9 ± 0.7 (CL = 90%) OUR EVALUATION See the ideogram below.
+  m_e: 0.51099895069  source=https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    Mass m = 0.51099895069 ± 0.00000000016 MeV
+  m_mu: 105.6583755  source=https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    Mass m = 105.6583755 ± 0.0000023 MeV
+  m_tau: 1776.93  source=https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
+    Mass m = 1776.93 ± 0.09 MeV
+  alpha_s: 0.118  source=https://pdg.lbl.gov/2026/reviews/rpp2026-rev-qcd.pdf
+    αs (m2Z ) = 0.1180 ± 0.0009         (PDG 2025 average) .                  (9.25)
+
+CRunDec 3.1, 4-loop running; nf=4 below m_b=4.186000000 GeV
+mu_star is the fixed pole-lepton sum, not a running MSbar lepton mass.
+alpha_K=0.224744871391589; alpha_K^2=0.050510257216822; alpha_K^-2=19.797958971133
+cascade: md=0.004804325228 GeV, ms=0.095115833746 GeV
+separate terminal hypothesis: mu=sqrt(2*m_e*md)=0.002215854305 GeV
+
+2 GeV: mu=2.000000000 GeV
+  mu=0.002160000000 GeV; md=0.004700000000 GeV; ms=0.092900000000 GeV
+  terminal-mu/PDG-mu-1=+2.585847448%
+  ms/md=19.765957446809; sqrt(md/ms)=0.224926731283
+  ms^2/md=1.836257446809 GeV; ms^2/(mu_star*md)=0.975125090137
+  (ms/md)/(alpha_K^-2)-1=-0.161640522%
+
+mu_star: mu=1.883099374 GeV
+  mu=0.002197797994 GeV; md=0.004782245635 GeV; ms=0.094525663716 GeV
+  terminal-mu/PDG-mu-1=+0.821563724%
+  ms/md=19.765957446809; sqrt(md/ms)=0.224926731283
+  ms^2/md=1.868390246639 GeV; ms^2/(mu_star*md)=0.992188873533
+  (ms/md)/(alpha_K^-2)-1=-0.161640522%
+
+M_Z: mu=91.187900000 GeV
+  mu=0.001247089671 GeV; md=0.002713574746 GeV; ms=0.053636402961 GeV
+  terminal-mu/PDG-mu-1=+77.682034995%
+  ms/md=19.765957446809; sqrt(md/ms)=0.224926731283
+  ms^2/md=1.060174858528 GeV; ms^2/(mu_star*md)=0.562994642325
+  (ms/md)/(alpha_K^-2)-1=-0.161640522%
