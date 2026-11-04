@@ -17,7 +17,7 @@ Fresh PDG inputs (GeV):
     αs (m2Z ) = 0.1180 ± 0.0009         (PDG 2025 average) .                  (9.25)
 
 CRunDec 3.1, 4-loop running; nf=4 below m_b=4.186000000 GeV
-mu_star is the fixed pole-lepton sum, not a running MSbar lepton mass.
+Primary mu_star is the fixed pole-lepton sum; the running sum below is sensitivity only.
 alpha_K=0.224744871391589; alpha_K^2=0.050510257216822; alpha_K^-2=19.797958971133
 cascade: md=0.004804325228 GeV, ms=0.095115833746 GeV
 separate terminal hypothesis: mu=sqrt(2*m_e*md)=0.002215854305 GeV
@@ -55,7 +55,25 @@ Cabibbo compatibility (illustrative two-family interference):
   theta_u=0.040000 rad; cos(phi)=-0.046088446015; phi=92.641609198 deg
   reconstructed |Vus|=0.224310000000
 
-FLAG 2024 central-value ratio (no significance without correlations):
-  ms/mud=27.23; mu/md=0.465
+FLAG 2024 ratio and correlation-independent endpoint envelope:
+  ms/mud=27.23(0.1); mu/md=0.465(0.024)
   derived ms/md=19.945975000000; alpha_K^-2=19.797958971133
   derived/candidate-1=+0.747633%
+  simultaneous-endpoint envelope=[19.547165000000, 20.347185000000]
+  endpoint offsets=-0.398810000000/+0.401210000000
+
+Heavy residuals and prescribed one-loop QED running-lepton sensitivity:
+  frozen pole-anchor predictions: mc=1.269650779882 GeV; mb=4.189415674627 GeV
+  frozen residuals: charm=+0.255914474%; bottom=-0.081531051%
+  alpha(0)^-1=137.035999177000008; alpha(0)/pi=0.002322819464195
+    source=https://pdg.lbl.gov/2026/reviews/rpp2026-rev-phys-constants.pdf
+    fine-structure constant                      α = e2 /4π0 ~c                               7.297 352 5643(11)×10−3 =1/137.035 999 177(21) †                0.16
+  conversion at common mu=MSTAR, with pole masses in the one-loop logarithm:
+    mbar_l(MSTAR)=m_l/[1+(alpha(0)/pi)*(1+(3/4)*ln(MSTAR^2/m_l^2))]
+    m_e: pole=0.000510998950690 GeV; running=0.000495665284494 GeV; running/pole-1=-3.000723617%
+    m_mu: pole=0.105658375500000 GeV; running=0.104368483972591 GeV; running/pole-1=-1.220813325%
+    m_tau: pole=1.776930000000000 GeV; running=1.772454524343445 GeV; running/pole-1=-0.251865614%
+  MSTAR=1.883099374000000 GeV; running sum=1.877318673600530 GeV; ratio=0.996930220210742
+  running-anchor predictions: mc=1.265753231578 GeV; mb=4.176555091060 GeV
+  running-anchor residuals: charm=+0.564625730%; bottom=+0.226141131%
+  residual shifts: charm=+0.308711256 percentage points; bottom=+0.307672182 percentage points
