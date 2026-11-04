@@ -78,6 +78,12 @@ def validate_audit(audit: dict) -> list[str]:
             if not isinstance(f, dict):
                 _err(f"inputs.{fname} must be an object", e)
                 continue
+            # Inline thebibliography has no refs.bib. Its complete contents are
+            # already protected by main_tex.sha256; verify_inputs_current checks
+            # that this exception is used only for genuine inline mode.
+            if (fname == "refs_bib" and not f.get("path")
+                    and not f.get("sha256")):
+                continue
             if not isinstance(f.get("path"), str) or not f.get("path"):
                 _err(f"inputs.{fname}.path required string", e)
             if not isinstance(f.get("sha256"), str) or not f.get("sha256"):
@@ -242,15 +248,17 @@ def verify_inputs_current(audit: dict) -> list[str]:
     tex_info = inputs.get("main_tex", {})
     bib_info = inputs.get("refs_bib", {})
 
+    tex_text = ""
     tex_path = Path(tex_info.get("path", ""))
     if not tex_path.is_file():
         failures.append(f"main.tex not found at {tex_path}")
     else:
+        tex_text = tex_path.read_text(encoding="utf-8")
         if _sha256(tex_path) != tex_info.get("sha256"):
             failures.append("main.tex changed after audit (hash mismatch)")
         else:
             audit_keys = {e.get("key") for e in audit.get("bibliography", [])}
-            cited = extract_cited_keys(tex_path.read_text(encoding="utf-8"))
+            cited = extract_cited_keys(tex_text)
             if cited != audit_keys:
                 only_audit = sorted(audit_keys - cited)
                 only_cited = sorted(cited - audit_keys)
@@ -259,11 +267,18 @@ def verify_inputs_current(audit: dict) -> list[str]:
                     f"audited-but-uncited={only_audit or '[]'}, "
                     f"cited-but-unaudited={only_cited or '[]'}")
 
-    bib_path = Path(bib_info.get("path", ""))
-    if not bib_path.is_file():
-        failures.append(f"refs.bib not found at {bib_path}")
-    elif _sha256(bib_path) != bib_info.get("sha256"):
-        failures.append("refs.bib changed after audit (hash mismatch)")
+    bib_path_text = bib_info.get("path", "")
+    if not bib_path_text:
+        inline = (r"\begin{thebibliography}" in tex_text
+                  and bool(extract_bibitem_keys(tex_text)))
+        if not inline:
+            failures.append("refs.bib missing outside inline-bibitem mode")
+    else:
+        bib_path = Path(bib_path_text)
+        if not bib_path.is_file():
+            failures.append(f"refs.bib not found at {bib_path}")
+        elif _sha256(bib_path) != bib_info.get("sha256"):
+            failures.append("refs.bib changed after audit (hash mismatch)")
 
     return failures
 

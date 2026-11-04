@@ -202,6 +202,34 @@ class GateTest(unittest.TestCase):
         self.assertEqual(sentinel["manuscript_sha256"],
                          sha256((tmp / "main.tex").read_bytes()))
 
+    def test_inline_bibitem_mode_passes_without_refs_bib(self):
+        keys = [f"k{i}" for i in range(N)]
+        audit = build_audit(keys)
+        tmp = Path(tempfile.mkdtemp(prefix="gate_test_inline_"))
+        tex = tmp / "main.tex"
+        items = "".join(f"\\bibitem{{{k}}} A, T, J 1, 1 (2024).\n" for k in keys)
+        tex.write_text("Test. " + " ".join(f"\\cite{{{k}}}" for k in keys)
+                       + "\n\\begin{thebibliography}{99}\n" + items
+                       + "\\end{thebibliography}\n", encoding="utf-8")
+        audit["inputs"]["main_tex"] = {"path": str(tex),
+                                       "sha256": sha256(tex.read_bytes())}
+        audit["inputs"]["refs_bib"] = {"path": "", "sha256": ""}
+        audit_path = tmp / "citation_audit.json"
+        audit_path.write_text(json.dumps(audit), encoding="utf-8")
+        cp = run_gate(tmp, audit_path)
+        self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
+        self.assertTrue((tmp / ".publication_ready").exists())
+
+    def test_empty_refs_bib_outside_inline_mode_fails(self):
+        audit = build_audit([f"k{i}" for i in range(N)])
+        tmp, audit_path = Path(tempfile.mkdtemp(prefix="gate_test_")), None
+        audit_path = materialize(tmp, audit)
+        audit["inputs"]["refs_bib"] = {"path": "", "sha256": ""}
+        audit_path.write_text(json.dumps(audit), encoding="utf-8")
+        cp = run_gate(tmp, audit_path)
+        self.assertEqual(cp.returncode, 1)
+        self.assertIn("inline-bibitem", cp.stdout + cp.stderr)
+
     def test_duplicate_key_schema_rejected(self):
         a = build_audit([f"k{i}" for i in range(N)])
         a["bibliography"].append(copy.deepcopy(a["bibliography"][0]))

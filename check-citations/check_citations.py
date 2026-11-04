@@ -53,6 +53,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -269,8 +270,10 @@ def find_cite_contexts(body: str) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for m in CITE_RE.finditer(body):
         keys = [k.strip() for k in m.group(1).split(",")]
-        start = max(0, m.start() - 240)
-        end = min(len(body), m.end() + 240)
+        # Keep numerical tables attached to their citation. A 240-character
+        # prefix can cut off every input row when the citation follows a table.
+        start = max(0, m.start() - 1200)
+        end = min(len(body), m.end() + 1200)
         ctx = re.sub(r"\s+", " ", body[start:end]).strip()
         for k in keys:
             out.setdefault(k, []).append(ctx)
@@ -279,7 +282,7 @@ def find_cite_contexts(body: str) -> dict[str, list[str]]:
 
 # ── PDF extraction ────────────────────────────────────────────────────
 
-def extract_pdf_text(pdf_path: Path, max_chars: int = 60000) -> tuple[str, str]:
+def extract_pdf_text(pdf_path: Path, max_chars: int | None = 60000) -> tuple[str, str]:
     """Return (text, error). Uses pdftotext (Poppler) for reliability.
 
     We grab the first ~60 KB because we need enough for title, authors,
@@ -303,7 +306,7 @@ def extract_pdf_text(pdf_path: Path, max_chars: int = 60000) -> tuple[str, str]:
         # Collapse runs of whitespace but preserve paragraph breaks
         text = re.sub(r"[ \t]+", " ", text)
         text = re.sub(r"\n{3,}", "\n\n", text)
-        return text[:max_chars], ""
+        return (text if max_chars is None else text[:max_chars]), ""
     except subprocess.TimeoutExpired:
         return "", "pdftotext timeout (30s)"
     except Exception as e:  # noqa: BLE001
@@ -444,6 +447,7 @@ class Evidence:
     pdf_path: Path | None = None
     fetched: dict[str, Any] | None = None
     pdf_text: str = ""
+    pdf_full_text: str = ""
     pdf_error: str = ""
     classification: str = ""    # ok / blocked / http_error / network_error / no_url / pdf
     reason: str = ""
@@ -1094,6 +1098,70 @@ def _arxiv_search_by_title(title: str, max_results: int = 5) -> str | None:
 
 # ── Prompt + verdict ──────────────────────────────────────────────────
 
+def claim_targeted_pdf_text(ev: Evidence, contexts: list[str]) -> str:
+    """Return the opening plus located numeric passages from the full PDF.
+
+    Long reviews cannot fit in a model prompt, and a bare prefix silently hides
+    exactly the tables and equations being cited.  Search the complete local
+    text for decimal values in the citation contexts and include short, labeled
+    windows around real matches.  This is extraction only: no model is used to
+    locate evidence, and unmatched claims receive no fabricated passage.
+    """
+    if ev.source != "pdf" or not ev.pdf_path:
+        return ev.text_for_prompt[:12000]
+    if not ev.pdf_full_text:
+        ev.pdf_full_text, err = extract_pdf_text(ev.pdf_path, max_chars=None)
+        if err and not ev.pdf_full_text:
+            return ev.text_for_prompt[:12000]
+    full = ev.pdf_full_text
+    if len(full) <= 40000:
+        return full
+
+    # PDG tables sometimes print digits in spaced groups (137.035 999 177).
+    # Remove only intra-line inter-digit spaces; preserve page breaks for page
+    # labels and leave all nonnumeric text untouched.
+    normalized = re.sub(r"(?<=\d)[ \t]+(?=\d)", "", full)
+    opening = normalized[:12000]
+    joined_contexts = "\n".join(contexts)
+    raw_needles = re.findall(r"(?<![\w.])\d+\.\d+", joined_contexts)
+    # Particle-data shorthand 27.23(10) means 27.23 +/- 0.10.
+    for match in re.finditer(r"\d+\.(\d+)\((\d+)\)", joined_contexts):
+        decimals = len(match.group(1))
+        error = int(match.group(2)) / (10 ** decimals)
+        raw_needles.append(f"{error:.{decimals}f}")
+    for match in re.finditer(
+            r"(\d+\.\d+)\\times10\^\{(-?\d+)\}", joined_contexts):
+        value = Decimal(match.group(1)) * (Decimal(10) ** int(match.group(2)))
+        raw_needles.append(format(value, "f"))
+    needles: list[str] = []
+    for value in raw_needles:
+        variants = [value]
+        if "." in value and "e" not in value.lower():
+            variants.append(value.rstrip("0").rstrip("."))
+        for variant in variants:
+            if variant and variant not in needles:
+                needles.append(variant)
+
+    passages: list[str] = []
+    occupied: list[tuple[int, int]] = []
+    for needle in needles[:80]:
+        pos = normalized.find(needle)
+        if pos < 0 or pos + len(needle) <= len(opening):
+            continue
+        start, end = max(0, pos - 650), min(len(normalized), pos + len(needle) + 650)
+        if any(old_start <= pos and pos + len(needle) <= old_end
+               for old_start, old_end in occupied):
+            continue
+        occupied.append((start, end))
+        page = normalized.count("\f", 0, pos) + 1
+        passages.append(
+            f"\n[TARGETED PDF PASSAGE — page {page}, matched {needle}]\n"
+            + normalized[start:end].strip())
+        if len(passages) >= 36:
+            break
+    return opening + "\n" + "\n".join(passages)
+
+
 PROMPT_TMPL = """You are auditing a single citation in an academic paper.
 Return ONLY a JSON object — no prose outside the JSON, no markdown fences.
 
@@ -1134,7 +1202,7 @@ CANONICAL URL: {canonical_url}
 FETCH STATUS: {status} ({final_url})
 PAGE/PDF TITLE: {page_title}
 PAGE META: {page_meta}
-PAGE/PDF TEXT (first ~6-12 KB):
+PAGE/PDF TEXT (opening plus claim-targeted passages):
 \"\"\"
 {page_text}
 \"\"\"
@@ -1202,7 +1270,7 @@ def build_prompt(item: BibItem, ev: Evidence,
         final_url=ev.final_url_for_prompt,
         page_title=ev.title_for_prompt,
         page_meta=meta,
-        page_text=ev.text_for_prompt[:12000],
+        page_text=claim_targeted_pdf_text(ev, contexts),
         contexts=ctx_block,
         meta_verdict=meta_report.verdict,
         meta_rationale="; ".join(meta_report.rationale) or "(no rationale)",
@@ -1820,15 +1888,23 @@ def citation_predicates(r: "CitationResult",
     # fulltext — do we hold the readable document body?
     fulltext = "PASS" if r.evidence.has_full_text else "UNKNOWN"
 
-    # source_type_policy — does this entry type carry its required evidence?
+    # source_type_policy — every available reviewer must accept the source as
+    # archival. Optional BibTeX completeness lint can add a FAIL, but its absence
+    # in inline-bibitem mode must not turn an otherwise verified PDF UNKNOWN.
+    standard_states: list[str] = []
+    for model in MODELS_TO_USE:
+        verdict = r.by_model.get(model) or {}
+        status = (verdict.get("standard") or {}).get("status")
+        standard_states.append(
+            "PASS" if status == "PASS" else
+            ("FAIL" if status == "FAIL" else "UNKNOWN"))
+    source_type_policy = _aggregate(standard_states)
     if lint is not None:
         entry = lint.get(r.key)
-        if entry is not None:
-            source_type_policy = "FAIL" if entry.get("missing") else "PASS"
-        else:
+        if entry is None:
             source_type_policy = "UNKNOWN"
-    else:
-        source_type_policy = "UNKNOWN"
+        elif entry.get("missing"):
+            source_type_policy = "FAIL"
 
     return {"identity": identity, "metadata": metadata,
             "fulltext": fulltext, "source_type_policy": source_type_policy}
