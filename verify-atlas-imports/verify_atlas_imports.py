@@ -187,6 +187,13 @@ def parse_all():
     names = ["Vud", "Vus", "Vub", "Vcd", "Vcs", "Vcb", "Vtd", "Vts", "Vtb"]
     for n, v in zip(names, centrals[:9]):
         reg(n, v, None, "ckm", f"CKM global fit matrix eq.(12.27): |{n}| = {v}")
+    for ln in lines:
+        if "(12.8)" in ln:
+            m = re.search(r"\|Vus \|\s*=\s*(0\.\d+)\s*±\s*(0\.\d+)", ln)
+            if m:
+                reg("Vus_kaon", float(m.group(1)), float(m.group(2)), "ckm", ln.strip())
+                break
+    assert "Vus_kaon" in INPUTS, "CKM direct kaon-based average eq.(12.8) not found"
 
     # ---- alpha(0) (physical constants review)
     txt = fetch_text("phys")

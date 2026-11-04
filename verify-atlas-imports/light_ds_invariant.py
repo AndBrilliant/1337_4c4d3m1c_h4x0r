@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Check m_s^2 = m_star*m_d and the alpha_K cascade on the canonical PDG/CRunDec pipeline."""
+"""Check the light texture, Cabibbo compatibility, and FLAG central ratio.
+
+PDG inputs are fetched fresh through verify_atlas_imports. FLAG inputs are the
+published FLAG 2024 values ms/m_ud=27.23(10) and mu/md=0.465(24)
+(arXiv:2411.04268); no uncertainty is propagated without their correlations.
+"""
 import math
 import verify_atlas_imports as V
 
@@ -50,6 +55,32 @@ def main():
         print(f"  ms/md={ratio:.12f}; sqrt(md/ms)={math.sqrt(md/ms):.12f}")
         print(f"  ms^2/md={product:.12f} GeV; ms^2/(mu_star*md)={q:.12f}")
         print(f"  (ms/md)/(alpha_K^-2)-1={ratio/(ALPHA**-2)-1:+.9%}")
+
+    print("\nCabibbo compatibility (illustrative two-family interference):")
+    vus = V.INPUTS["Vus_kaon"]
+    print(f"  direct kaon-based |Vus|={vus['val']:.8f} +/- {vus['err']:.8f}")
+    print(f"    source={vus['src_url']}")
+    print(f"    {vus['src_line']}")
+    sd = ALPHA / math.sqrt(1 + ALPHA**2)
+    cd = math.sqrt(1 - sd**2)
+    theta_u = 0.040
+    su, cu = math.sin(theta_u), math.cos(theta_u)
+    a, b = sd * cu, cd * su
+    cos_phi = (a*a + b*b - vus['val']**2) / (2*a*b)
+    phi = math.acos(cos_phi)
+    vus_check = math.sqrt(a*a + b*b - 2*a*b*cos_phi)
+    assert math.isclose(vus_check, vus['val'], rel_tol=0, abs_tol=1e-14)
+    print(f"  sin(theta_d)={sd:.12f}")
+    print(f"  down-only deficit={vus['val']-sd:.12f}; /quoted uncertainty={(vus['val']-sd)/vus['err']:.6f}")
+    print(f"  theta_u={theta_u:.6f} rad; cos(phi)={cos_phi:.12f}; phi={math.degrees(phi):.9f} deg")
+    print(f"  reconstructed |Vus|={vus_check:.12f}")
+
+    print("\nFLAG 2024 central-value ratio (no significance without correlations):")
+    ms_over_mud, mu_over_md = 27.23, 0.465
+    flag_ms_over_md = ms_over_mud * (1 + mu_over_md) / 2
+    print(f"  ms/mud={ms_over_mud}; mu/md={mu_over_md}")
+    print(f"  derived ms/md={flag_ms_over_md:.12f}; alpha_K^-2={ALPHA**-2:.12f}")
+    print(f"  derived/candidate-1={(flag_ms_over_md/(ALPHA**-2)-1)*100:+.6f}%")
 
 
 if __name__ == "__main__":

@@ -38,3 +38,17 @@ M_Z: mu=91.187900000 GeV
   ms/md=19.765957446809; sqrt(md/ms)=0.224926731283
   ms^2/md=1.060174858528 GeV; ms^2/(mu_star*md)=0.562994642325
   (ms/md)/(alpha_K^-2)-1=-0.161640522%
+
+Cabibbo compatibility (illustrative two-family interference):
+  direct kaon-based |Vus|=0.22431000 +/- 0.00085000
+    source=https://pdg.lbl.gov/2026/reviews/rpp2026-rev-ckm-matrix.pdf
+    |Vus | = 0.22431 ± 0.00085 .                                         (12.8)
+  sin(theta_d)=0.219275263435
+  down-only deficit=0.005034736565; /quoted uncertainty=5.923219
+  theta_u=0.040000 rad; cos(phi)=-0.046088446015; phi=92.641609198 deg
+  reconstructed |Vus|=0.224310000000
+
+FLAG 2024 central-value ratio (no significance without correlations):
+  ms/mud=27.23; mu/md=0.465
+  derived ms/md=19.945975000000; alpha_K^-2=19.797958971133
+  derived/candidate-1=+0.747633%
