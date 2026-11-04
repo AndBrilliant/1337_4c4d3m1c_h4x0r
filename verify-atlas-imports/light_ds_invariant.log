@@ -3,6 +3,10 @@ Fresh PDG inputs (GeV):
     4.70 ± 0.07 (CL = 90%) OUR EVALUATION See the ideogram below.
   m_s: 92.9  source=https://pdg.lbl.gov/2026/listings/rpp2026-list-light-quarks.pdf
     92.9 ± 0.7 (CL = 90%) OUR EVALUATION See the ideogram below.
+  m_c: 1.2729  source=https://pdg.lbl.gov/2026/listings/rpp2026-list-c-quark.pdf
+    1.2729± 0.0045 (CL = 90%) OUR EVALUATION See the ideogram below.
+  m_b: 4.186  source=https://pdg.lbl.gov/2026/listings/rpp2026-list-b-quark.pdf
+    4.186 ± 0.006 (CL = 90%) OUR EVALUATION See the ideogram below.
   m_e: 0.51099895069  source=https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
     Mass m = 0.51099895069 ± 0.00000000016 MeV
   m_mu: 105.6583755  source=https://pdg.lbl.gov/2026/tables/rpp2026-sum-leptons.pdf
@@ -43,8 +47,11 @@ Cabibbo compatibility (illustrative two-family interference):
   direct kaon-based |Vus|=0.22431000 +/- 0.00085000
     source=https://pdg.lbl.gov/2026/reviews/rpp2026-rev-ckm-matrix.pdf
     |Vus | = 0.22431 ± 0.00085 .                                         (12.8)
-  sin(theta_d)=0.219275263435
+  sin(theta_d)=0.219275263435; theta_d=0.221071594001 rad
   down-only deficit=0.005034736565; /quoted uncertainty=5.923219
+  arcsin(|Vus|)=0.226234935964 rad
+  two-family central-value bound: theta_u >= 0.005163341962 rad
+  maximum at the bound=0.224310000000
   theta_u=0.040000 rad; cos(phi)=-0.046088446015; phi=92.641609198 deg
   reconstructed |Vus|=0.224310000000
 

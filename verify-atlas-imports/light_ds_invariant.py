@@ -27,7 +27,7 @@ def main():
     md2 = V.INPUTS["m_d"]["val"] * 1e-3
     ms2 = V.INPUTS["m_s"]["val"] * 1e-3
     print("Fresh PDG inputs (GeV):")
-    for name in ("m_d", "m_s", "m_e", "m_mu", "m_tau", "alpha_s"):
+    for name in ("m_d", "m_s", "m_c", "m_b", "m_e", "m_mu", "m_tau", "alpha_s"):
         item = V.INPUTS[name]
         print(f"  {name}: {item['val']}  source={item['src_url']}")
         print(f"    {item['src_line']}")
@@ -70,8 +70,15 @@ def main():
     phi = math.acos(cos_phi)
     vus_check = math.sqrt(a*a + b*b - 2*a*b*cos_phi)
     assert math.isclose(vus_check, vus['val'], rel_tol=0, abs_tol=1e-14)
-    print(f"  sin(theta_d)={sd:.12f}")
+    theta_d = math.atan(ALPHA)
+    theta_u_min = math.asin(vus['val']) - theta_d
+    assert theta_u_min > 0
+    assert math.isclose(math.sin(theta_d + theta_u_min), vus['val'], rel_tol=0, abs_tol=1e-14)
+    print(f"  sin(theta_d)={sd:.12f}; theta_d={theta_d:.12f} rad")
     print(f"  down-only deficit={vus['val']-sd:.12f}; /quoted uncertainty={(vus['val']-sd)/vus['err']:.6f}")
+    print(f"  arcsin(|Vus|)={math.asin(vus['val']):.12f} rad")
+    print(f"  two-family central-value bound: theta_u >= {theta_u_min:.12f} rad")
+    print(f"  maximum at the bound={math.sin(theta_d + theta_u_min):.12f}")
     print(f"  theta_u={theta_u:.6f} rad; cos(phi)={cos_phi:.12f}; phi={math.degrees(phi):.9f} deg")
     print(f"  reconstructed |Vus|={vus_check:.12f}")
 
