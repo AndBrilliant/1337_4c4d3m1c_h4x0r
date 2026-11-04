@@ -1219,9 +1219,10 @@ says "causes/demonstrates/proves" but the source only shows
 "associated/suggests/reports", that occurrence is FAIL (overstatement).
 If the manuscript quotes or cites an exact number, verify that number
 appears in the evidence with the same population/benchmark; a mismatch is
-FAIL. PASS is only allowed when you can point to a passage: quote it
-VERBATIM (a few words from the cited work) and give its location
-(abstract / section / page / table). No located quote -> no PASS.
+FAIL. PASS is only allowed when you can point to a passage: quote at least
+15 characters VERBATIM from the cited work, using a full relevant phrase or
+sentence rather than an isolated equation fragment, and give its location
+(abstract / section / page / table). No adequate located quote -> no PASS.
 
 Also judge once, for the source as a whole:
   standard — archival, citable source (journal, conference, arXiv, book,
@@ -1336,6 +1337,20 @@ def normalize_model_verdict(v: dict[str, Any],
         return "FAIL" if any("FAIL" in b for b in bad) else "FLAG", occs, \
             "; ".join(bad)[:300]
     return "PASS", occs, (v.get("overall_note") or "")[:300]
+
+
+def needs_evidence_quote_repair(v: dict[str, Any], n_occ: int) -> bool:
+    """True only for an otherwise-PASS response with an undersized quote.
+
+    Substantive FAIL/FLAG judgments are never retried away. This narrow hook
+    repairs the response schema, not the reviewer's assessment.
+    """
+    occs = v.get("occurrences") or []
+    standard = (v.get("standard") or {}).get("status")
+    return (len(occs) >= n_occ > 0
+            and all(o.get("verdict") == "PASS" for o in occs)
+            and any(len((o.get("evidence") or "").strip()) < 15 for o in occs)
+            and standard != "FAIL")
 
 
 # Per-process set of models that have proven unreachable (account-level
@@ -1830,7 +1845,7 @@ def md_report(results: list[CitationResult], orphan_bib: list[str],
             continue
         for m, v in r.by_model.items():
             verdict = v.get("verdict", "?")
-            note = v.get("overall_note") or v.get("error") or ""
+            note = v.get("v4_note") or v.get("overall_note") or v.get("error") or ""
             lines.append(f"  - **{m}** → {verdict} — {note}")
             if verdict not in ("PASS", "PARSE_ERROR", "CALL_ERROR", "N/A"):
                 for dim in ("supports_claim", "standard"):
@@ -1936,9 +1951,16 @@ def occurrence_predicates(r: "CitationResult") -> list[dict[str, Any]]:
                 quotes.append("")
             else:
                 ov = occ.get("verdict")
-                per_model.append("PASS" if ov == "PASS" else
-                                 ("FAIL" if ov == "FAIL" else "UNKNOWN"))
-                quotes.append((occ.get("evidence") or "").strip())
+                quote = (occ.get("evidence") or "").strip()
+                # Claim support includes located evidence, whether or not the
+                # manuscript itself contains a direct quotation. Otherwise a
+                # short/missing source quote could normalize to FLAG yet still
+                # pass the independent publication gate.
+                adequate_quote = len(quote) >= 15
+                per_model.append(
+                    "PASS" if ov == "PASS" and state == "PASS" and adequate_quote
+                    else ("FAIL" if ov == "FAIL" or state == "FAIL" else "UNKNOWN"))
+                quotes.append(quote)
         claim = _aggregate(per_model)
         claim_strength = claim  # folded into the same verdict (conservative)
         quotation = ("PASS" if (claim == "PASS" and all(len(q) >= 15 for q in quotes))
@@ -2262,8 +2284,28 @@ def run(tex_path: Path, *, report_path: Path | None,
 
         # v4.0 (A6/A7/A13): reduce each model's per-occurrence JSON to one
         # verdict; PASS without a located quote is not a PASS.
-        for m, mv in by_model.items():
+        for m, mv in list(by_model.items()):
             nv, occs, note = normalize_model_verdict(mv, len(ctxs))
+            if needs_evidence_quote_repair(mv, len(ctxs)):
+                repair_prompt = prompt + """
+
+SCHEMA REPAIR REQUEST:
+The previous response marked every occurrence PASS but supplied an evidence
+quote shorter than 15 characters. Re-audit the SAME citation and return the
+complete requested JSON. For every PASS occurrence, evidence must be a verbatim
+contiguous quote of at least 15 characters from PAGE/PDF TEXT that directly
+supports that occurrence, with a precise location. Use a full relevant phrase
+or sentence, not an isolated equation fragment. Do not omit any occurrence.
+Judge the claim and archival standard independently; do not invent support.
+"""
+                _, repaired = call_one(m, repair_prompt, item.key)
+                repaired["schema_repair_attempted"] = True
+                repaired["previous_v4_verdict"] = nv
+                mv = repaired
+                by_model[m] = mv
+                nv, occs, note = normalize_model_verdict(mv, len(ctxs))
+                print(f"  ▸ {m:9s} quote-repair → {nv}  {note[:140]}",
+                      file=sys.stderr)
             mv["v4_verdict"] = nv
             mv["v4_occurrences"] = occs
             mv["v4_note"] = note
