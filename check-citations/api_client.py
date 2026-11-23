@@ -36,6 +36,10 @@ MODELS: dict[str, dict[str, str]] = {
     # GLM 5.3 Flash via ganymede model-router :9034 (keys held server-side;
     # routes to OpenRouter z-ai/glm-5.3-flash). Added 2026-11-23, Drew request.
     "glm": {"provider": "router", "model_id": "glm-flash"},
+    # Drew's citation-audit panel 2026-11-23 (screenshot lineup, router :9034):
+    "opus55":   {"provider": "router", "model_id": "opus"},        # Claude Opus 5 · OpenRouter $5/$25
+    "gpt62sol": {"provider": "router", "model_id": "gpt-6.2-sol"}, # GPT-6.2 Sol · OpenRouter $2/$10
+    "dsv4pro":  {"provider": "router", "model_id": "ds"},          # DeepSeek V4 Pro · OpenRouter $0.90/$1.50
 }
 
 # Conservative prices in USD per million tokens (input, output).
