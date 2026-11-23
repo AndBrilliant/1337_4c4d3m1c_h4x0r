@@ -33,6 +33,9 @@ MODELS: dict[str, dict[str, str]] = {
     "gemini": {"provider": "gemini", "model_id": "gemini-2.5-pro"},
     "grok": {"provider": "xai", "model_id": "grok-4-fast-reasoning"},
     "mistral": {"provider": "mistral", "model_id": "mistral-large-latest"},
+    # GLM 5.3 Flash via ganymede model-router :9034 (keys held server-side;
+    # routes to OpenRouter z-ai/glm-5.3-flash). Added 2026-11-23, Drew request.
+    "glm": {"provider": "router", "model_id": "glm-flash"},
 }
 
 # Conservative prices in USD per million tokens (input, output).
@@ -289,6 +292,14 @@ def call_model(name: str, prompt: str, *, label: str = "",
         text, in_tok, out_tok = _call_openai_compatible(
             model_id, prompt, base_url="https://api.mistral.ai/v1",
             api_key_env="MISTRAL_API_KEY",
+            uses_max_completion_tokens=False,
+            temperature=temperature,
+        )
+    elif provider == "router":
+        # ganymede model-router :9034 — OpenAI-compatible, key held server-side
+        text, in_tok, out_tok = _call_openai_compatible(
+            model_id, prompt, base_url="http://localhost:9034/v1",
+            api_key_env="ROUTER_API_KEY",
             uses_max_completion_tokens=False,
             temperature=temperature,
         )

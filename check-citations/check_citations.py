@@ -63,7 +63,7 @@ import api_client  # type: ignore
 from metadata_check import metadata_check, MetadataReport  # type: ignore
 from bib_to_bibitems import parse_bib as parse_bibtex  # type: ignore
 
-MODELS_TO_USE = ["opus", "gpt-5.4", "deepseek"]
+MODELS_TO_USE = ["opus", "glm"]  # 2026-11-23: gpt-5.4/deepseek direct keys dead; Drew asked for GLM 5.3 Flash
 
 # v4.0 — publication gate.  Version is machine-readable: every report
 # (Markdown + JSON) states it, and clients (OpenCode, LibreChat) must show
