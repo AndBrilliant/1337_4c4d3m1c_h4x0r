@@ -40,43 +40,33 @@ To answer that, you must actually DO what the user would do:
 4. Observe the result
 5. Report: what happened, what you saw, whether it worked
 
-## Browser validation on ganymede — `gui-validate` ONLY
+## Browser validation on ganymede — Drew's real Chrome on `:0`
 
-⛔ **Playwright, Puppeteer, Chrome MCP (`chrome_navigate`/`chrome_screenshot`),
-and raw CDP/WebSocket scripting are BANNED on ganymede** — hard-blocked by a hook
-in `~/.claude/settings.json`. Do not use any of them, even for a "quick check",
-and do not work around the ban from Bash — that is the same violation with
-different syntax.
+The old browser-automation ban was LIFTED by Drew on 2026-12-10. Validate in
+**Drew's own Chrome on ganymede's desktop `:0`** (real profile, real logins):
 
-The **ONLY** sanctioned browser method is `/home/Drew/bin/gui-validate`
-(scratch Xvfb + real Chrome + `xdotool` + `import -window root`):
+- **Claude Code:** the `my-chrome` MCP (chrome-devtools-mcp `--autoConnect`):
+  `new_page` / `navigate_page` / `click` / `fill` / `take_screenshot` /
+  `list_console_messages` / `list_network_requests`.
+- **Any harness (opencode, kimi, scripts):** `pi --no-session -p "…" < /dev/null`
+  (Pi + pi-browser, attaches to the same Chrome; local Athena model).
+- Chrome's "Allow remote debugging?" prompt is auto-clicked by
+  `chrome-auto-allow.service`; if a connection hangs, screenshot `:0`
+  (`DISPLAY=:0 XAUTHORITY=/run/user/1000/gdm/Xauthority import -window root x.png`)
+  and look for an unanswered prompt or a closed Chrome.
 
-```bash
-gui-validate start http://localhost:3080/login   # scratch Xvfb + Chrome, isolated profile
-gui-validate shot /tmp/x.png                     # then Read the PNG inline
-gui-validate click 799 523                       # xdotool click
-gui-validate type 'some text'
-gui-validate key Return
-gui-validate open http://localhost:3080/c/new
-gui-validate stop                                # ALWAYS tear down
-```
+Then LOOK: take a screenshot and Read the PNG (or `/home/Drew/bin/vision` it).
+Only report "done" after you have seen proof it works. Open test pages in a new
+tab; don't disturb Drew's open tabs unless the task is about them.
+Relaunch steps and full details: § "BROWSER CONTROL" in `/home/Drew/CLAUDE.md`.
 
-It picks a free display above `:70` and launches Chrome through the
-`/usr/local/bin/google-chrome` wrapper. Read the screenshot PNG with the Read
-tool — it renders in context. Only report "done" after you have seen proof it
-works.
+### Traps (do not rediscover them)
 
-### Three traps it exists to avoid (do not hand-roll this and rediscover them)
-
-1. **`gnome-screenshot` ignores `$DISPLAY`.** It goes over the GNOME session bus
-   and always captures the real console `:0`; pointed at a headless display it
-   silently returns Drew's desktop, which reads as "my page didn't render." Use
-   `import -window root` (what `gui-validate shot` does).
-2. **Never validate on `:0` or `:99`.** `:0` is Drew's actual desktop (there is
-   no `:1` on this box). `:99` is the Xvfb pvbatch uses for 2D report figures.
+1. **`gnome-screenshot` ignores `$DISPLAY`** — it always captures `:0` over the
+   session bus. Use `import -window root` with an explicit `DISPLAY`.
+2. **`:99` belongs to pvbatch** (2D report figures). There is no `:1` on this box.
 3. **Chrome needs `--password-store=basic`** or it hangs on every page load when
-   the GNOME keyring is locked. `gui-validate` launches through the wrapper that
-   injects this automatically.
+   the GNOME keyring is locked. `/usr/local/bin/google-chrome` injects it.
 
 ## When to use this skill
 
